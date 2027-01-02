@@ -497,6 +497,18 @@ func others() throws {
         r.go([["click": r.id(label), "times": 2]], guarded: false)
         check("repeat: a button that stays, \(label)", log == (label.hasPrefix("Next") ? 2 : 1), r.error)
     }
+    for (other, want) in [("Bob", false), ("Alice", true)] {
+        let who = El("TextField", "Name", value: "Alice"), limit = El("TextField", "Limit", value: "10"), note = El("TextField", "Note", value: "")
+        let r = Run { $0.add(who); $0.add(limit); $0.add(note) }
+        let steps: [[String: Any]] = [["set": r.id("Limit"), "value": "90"], ["set": r.id("Note"), "value": "hi"]]
+        r.go(steps)
+        who.value = other; limit.replace(with: El("TextField", "Limit", value: "90"))
+        check("field: drawn again for \(other)", r.act.confirmsSettings(try steps.map { try Step($0) }, in: r.act.read()) == want, r.error)
+        let name = El("TextField", "Name", value: "Alice"), count = El("StaticText", "3"), less = El("Button", "Decrease")
+        less.press = { name.value = other; count.replace(with: El("StaticText", "2")) }
+        let e = Run { $0.add(name); $0.add(count); $0.add(less) }
+        check("expect: with \(other) in the name field", e.go([["click": e.id("Decrease")], ["expect": e.id("3"), "value": "2", "timeout": 0.2]]) == want, e.error)
+    }
     var moves = 0
     let cart = El("List"), saved = El("List")
     func item() -> El { let b = El("Button", "Move"); let g = El("Group", "", [El("StaticText", "Green tea"), b]); b.press = { moves += 1; g.remove(); (moves % 2 == 1 ? saved : cart).add(item()) }; return g }

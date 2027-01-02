@@ -302,7 +302,7 @@ final class Act {
     // MARK: A button that is drawn again between two presses
 
     /// A control among everything else that is on screen with it. `item`: the words of its row or list item, if it is in one.
-    fileprivate struct Spot { let role: String, label: String, window: AXUIElement?, page: [Entry], at: Int, item: [String]?, path: [String], only: Bool, risky: Bool }
+    fileprivate struct Spot { let title: String?, role: String, label: String, window: AXUIElement?, page: [Entry], at: Int, item: [String]?, path: [String], only: Bool, risky: Bool }
 
     private func spot(_ e: AXUIElement, in snap: Snapshot?) -> Spot? {
         guard let snap, !snap.narrowed, !snap.partial, !snap.unanswered else { return nil }
@@ -314,7 +314,7 @@ final class Act {
             name.range(of: #"\b(delete|pay|send|post|submit)\b"#, options: [.regularExpression, .caseInsensitive]) != nil
                 || session.host?.stopBefore?.firstMatch(in: name, range: NSRange(name.startIndex..., in: name)) != nil
         }
-        return Spot(role: entry.role, label: entry.label, window: topWindow(attrElement(e, kAXWindowAttribute)), page: page, at: at, item: item, path: path,
+        return Spot(title: snap.entries.first { $0.text.hasPrefix("# window") }?.text, role: entry.role, label: entry.label, window: topWindow(attrElement(e, kAXWindowAttribute)), page: page, at: at, item: item, path: path,
                     only: page.filter { $0.role == entry.role && $0.label == entry.label }.count == 1, risky: risky)
     }
 
@@ -367,18 +367,20 @@ final class Act {
 
     /// Is this what stood there before? Either its row or list item still has the same words, in the same list, or it
     /// stands in the same place on a page where nothing else has changed but prices, counts and the page's own status.
-    private func isSame(_ was: Spot, _ now: Spot, presses: Int, toggled: Bool = false, values: Bool = true) -> Bool {
-        guard was.role == now.role, sameWindow(was.window, now.window) else { return false }
+    private func isSame(_ was: Spot, _ now: Spot, presses: Int, toggled: Bool = false) -> Bool {
+        guard was.role == now.role, was.title == now.title, sameWindow(was.window, now.window) else { return false }
         let steps = presses > 0 ? Act.steps(was.label, presses) : [], calendar = Act.isCalendar(was.label)
         func named(_ a: String, _ b: String) -> Bool {
             toggled && [a, b].allSatisfy { ["on", "off"].contains($0.lowercased()) } || Act.namesMatch(a, b, steps: steps, calendar: calendar)
         }
         if let a = was.item, let b = now.item { return a.count == b.count && zip(a, b).allSatisfy(named) && was.path == now.path }
         guard was.item == nil, now.item == nil else { return false }
+        // Only a field these steps filled may hold something else.
+        let filled = Set(requested.values.compactMap { $0.home?.label })
         func fits(_ page: [Entry], _ at: Int) -> Bool {
             page.count == was.page.count && at == was.at && zip(was.page, page).enumerated().allSatisfy { i, pair in
                 let (a, b) = pair
-                return i == at || a.role == b.role && (named(a.label, b.label) || isStatus(b)) && (!values || toggles.contains(a.role) || a.value == a.label && b.value == b.label || named(a.value, b.value))
+                return i == at || a.role == b.role && (named(a.label, b.label) || isStatus(b)) && (toggles.contains(a.role) || filled.contains(b.label) || a.value == a.label && b.value == b.label || named(a.value, b.value))
             }
         }
         if fits(now.page, now.at) { return true }
@@ -1220,7 +1222,7 @@ final class Act {
         return Home(label: label, titles: titles, page: page, address: page.flatMap { attr($0, "AXURL") as? URL }, spot: spot)
     }
     private func alike(_ a: Home, _ b: Home) -> Bool {
-        guard a.label == b.label, a.titles == b.titles, a.address == b.address, isSame(a.spot, b.spot, presses: 0, values: false) else { return false }
+        guard a.label == b.label, a.titles == b.titles, a.address == b.address, isSame(a.spot, b.spot, presses: 0) else { return false }
         guard let x = a.page, let y = b.page else { return false }  // outside a page there is too little to compare
         return same(x, y)
     }
@@ -1935,7 +1937,7 @@ final class Act {
         guard let was = expected[id], case .element(let old)? = mem.targets[id]?.target, isGone(old), let snap = mem.latest else { return nil }
         let found = snap.entries.filter { it in
             guard it.role == was.role, was.item != nil || snap.entries.filter({ $0.id != nil }).count >= was.page.count, case .element(let e)? = it.target, let now = spot(e, in: snap) else { return false }
-            return isSame(was, now, presses: pressCount, values: false)
+            return isSame(was, now, presses: pressCount)
         }
         return found.count == 1 ? found[0] : nil
     }
