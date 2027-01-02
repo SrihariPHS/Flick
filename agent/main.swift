@@ -1109,7 +1109,7 @@ class Agent {
         if q["voice"] as? Bool == true { lines.append("This was spoken on a call. Fillers and self-corrections are normal. If the words clearly were not meant for you, reply with just: (ignored)") }
         if let focus = q["focus"] as? String, !focus.isEmpty { lines.append("The app in front of the user: \(focus). Words like this, here or it mean what is in that app.") }
         if let said = pointed(q, text) { lines.append(said) }
-        if let read = FirstRead.requested(q), !Kit.secrets {
+        if let read = FirstRead.requested(q, extended: coldView != nil && q["voice"] as? Bool != true), !Kit.secrets {
             let start = Date()
             let prepared = opening?.prepare(read, words: text, request: requestID, engine: socketPath)
             if let result = prepared ?? read.read(in: dir, engine: socketPath) {

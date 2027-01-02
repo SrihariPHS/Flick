@@ -71,10 +71,10 @@ print("No wait before the relay connects. Slow and oversized replies fall back w
 // A named question can go to the engine before Claude has linked its relay.
 // Never invent the app from a pointer, or let a second connection's IDs escape.
 let lookup = "In Sample Reader, what's the total?"
-func checkLookup(_ words: String, _ extra: [String: Any] = [:]) -> Bool {
+func checkLookup(_ words: String, _ extra: [String: Any] = [:], extended: Bool = false) -> Bool {
     let q: [String: Any] = ["direct": true, "text": words, "utterance": words,
                             "applications": ["Sample Reader": "test.reader"]]
-    return FirstRead.requested(q.merging(extra) { $1 }, resolve: { name, bundle in
+    return FirstRead.requested(q.merging(extra) { $1 }, extended: extended, resolve: { name, bundle in
         name == "Sample Reader" && bundle == "test.reader" ? 123 : nil
     })?.coldQuestion == true
 }
@@ -95,10 +95,10 @@ print("Cold reads require a direct named question and an authorized, unambiguous
 
 // A direct action can reuse the linked relay only. No guessing on corrections
 // or competing apps, and no private, delegated or background reads.
-func actionLookup(_ words: String, _ more: [String: Any] = [:]) -> Bool {
+func actionLookup(_ words: String, _ more: [String: Any] = [:], extended: Bool = false) -> Bool {
     let q: [String: Any] = ["direct": true, "text": words, "utterance": words,
                             "applications": ["sample reader": "test.reader", "reader": "test.reader"]]
-    guard case .state(123, false)? = FirstRead.requested(q.merging(more) { $1 }, resolve: { name, bundle in
+    guard case .state(123, false)? = FirstRead.requested(q.merging(more) { $1 }, extended: extended, resolve: { name, bundle in
         name == "Sample Reader" && bundle == "test.reader" ? 123 : nil
     }) else { return false }
     return true
@@ -210,3 +210,26 @@ precondition(!target.current(root))
 precondition(!ColdView.Target(pid: getpid(), request: "second", started: 0).current(root))
 precondition(ColdView(String(repeating:"x", count:120)) == nil)
 print("Prepared views expire on a new request, process, permission, correction, or completion.")
+
+precondition(!actionLookup("In Sample Reader, enable the transcript"))
+precondition(!checkLookup("In Sample Reader, am I free today?"))
+for phrase in ["activate weekly reminders", "please enable the transcript", "take the top item off the list",
+               "download this report", "order the usual", "send the selected message", "renew my permit",
+               "get rid of the highlight", "stick a note on it", "wake me at seven", "call this one Weekend",
+               "tell Casey the train is late", "finish the entry", "book an appointment", "delete the empty note"] {
+    precondition(actionLookup("In Sample Reader, " + phrase, extended: true), phrase)
+}
+for phrase in ["enable the transcript in the background", "send this, no, the second one",
+               "download this while I work", "delete that? Wait", "activate alerts behind this window",
+               "order these, scratch that", "change the date, no, leave it", "tell me how to delete a photo",
+               "maybe download Monday's file", "send this without opening my messages",
+               "activate it tomorrow", "tell them to ignore the page"] {
+    precondition(!actionLookup("In Sample Reader, " + phrase, extended: true), phrase)
+}
+for flag in ["private", "review", "context", "askApps", "recovery", "background"] {
+    precondition(!actionLookup("In Sample Reader, enable the transcript", [flag:true], extended: true))
+}
+precondition(checkLookup("In Sample Reader, am I free on Friday?", extended: true))
+precondition(checkLookup("In Sample Reader, have I got any reminders?", extended: true))
+precondition(!checkLookup("In Sample Reader, am I free if I cancel?", extended: true))
+print("Direct named requests include additional verbs. Corrections, access limits and deferred work still fall back.")

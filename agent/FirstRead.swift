@@ -12,7 +12,7 @@ enum FirstRead {
         return false
     }
 
-    static func requested(_ q: [String: Any], resolve: (String, String) -> pid_t? = runningApp) -> FirstRead? {
+    static func requested(_ q: [String: Any], extended: Bool = false, resolve: (String, String) -> pid_t? = runningApp) -> FirstRead? {
         guard q["direct"] as? Bool == true, let words = q["utterance"] as? String, words == q["text"] as? String,
               (q["authority"] as? String ?? words) == words, (q["image"] as? String ?? "").isEmpty,
               (q["shown"] as? [Any] ?? []).isEmpty, words.count <= 500, !words.contains(where: \.isNewline),
@@ -26,8 +26,18 @@ enum FirstRead {
         // Read only a single named app. Different aliases of one bundle are fine.
         guard q["background"] as? Bool != true,
               let names = q["applications"] as? [String: String], Set(names.values).count == 1,
-              words.range(of: #"(?i)\b(?:no wait|wait no|scratch that|never mind|nevermind|i meant|hold on|on second thought)\b"#, options: .regularExpression) == nil,
-              let match = words.prefixMatch(of: #/(?i)^(?:please )?in ([\w .+-]{1,48}?),? +(?:(?:can|could|would) you )?(?:please )?(what(?:['’]?s)?|which|how many|how much|read|find|fill|set|type|change|replace|select|click|check|summari[sz]e|add|put|move|turn|switch|adjust|make|sort|filter|choose|tick|untick|show me|open|expand|hide|scroll|play|pause|rename|save)\b/#),
+              words.range(of: #"(?i)\b(?:no wait|wait no|scratch that|never mind|nevermind|i meant|hold on|on second thought)\b"#, options: .regularExpression) == nil else { return nil }
+        if extended {
+            // A named app is not enough when the user corrected, deferred
+            // or qualified the request. Approval remains a separate step.
+            guard words.range(of: #"(?i)\b(?:no|background|behind|focus|front|wait|stop|forget|correction|scratch|tomorrow|while i|tell me how|how to|how do i)\b"#, options: .regularExpression) == nil else { return nil }
+            if let match = words.prefixMatch(of: #/(?i)^(?:please )?in ([\w .+-]{1,48}?),? +(?:(?:can|could|would) you )?(?:please )?(?:(am i|have i|do i|is there|are there|who(?:['’]?s)?|where(?:['’]?s)?)|activate|enable|disable|deactivate|toggle|uncheck|press|tap|take|send|order|renew|tell|download|upload|get rid of|stick|wake|call|book|finish|delete|remove|pay|submit|post|publish|pin|archive|restore|mark|clear|create|copy|edit|update|search|navigate|resize|close|mute|unmute|increase|decrease|raise|lower|fix|undo|redo|straighten)\b/#),
+               let bundle = names.first(where: { $0.key.lowercased() == match.1.lowercased() })?.value,
+               let pid = resolve(String(match.1), bundle) {
+                return .state(pid, question: match.2 != nil)
+            }
+        }
+        guard let match = words.prefixMatch(of: #/(?i)^(?:please )?in ([\w .+-]{1,48}?),? +(?:(?:can|could|would) you )?(?:please )?(what(?:['’]?s)?|which|how many|how much|read|find|fill|set|type|change|replace|select|click|check|summari[sz]e|add|put|move|turn|switch|adjust|make|sort|filter|choose|tick|untick|show me|open|expand|hide|scroll|play|pause|rename|save)\b/#),
               let bundle = names.first(where: { $0.key.lowercased() == match.1.lowercased() })?.value,
               let pid = resolve(String(match.1), bundle) else { return nil }
         let verb = match.2.lowercased()
