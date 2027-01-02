@@ -403,7 +403,10 @@ pub fn run(startup: bool, ask: Ask) -> i32 {
         with(|a| a.start(startup, ask));
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
-            let _ = TranslateMessage(&msg);
+            // Activating a button can return focus to the editor before a queued WM_CHAR arrives.
+            let button_space = msg.hwnd == pill_hwnd && msg.message == WM_KEYDOWN && msg.wParam.0 == VK_SPACE.0 as usize
+                && with(|a| a.pill.focused().is_some()) == Some(true);
+            if !button_space { let _ = TranslateMessage(&msg); }
             DispatchMessageW(&msg);
         }
         with(|a| a.shutdown());
@@ -1418,6 +1421,13 @@ impl App {
         if self.ours(fg) { self.front } else { fg }
     }
 
+    /// Has the window they ask about read while they type or talk. Only an app Flick may see.
+    fn look_ahead(&mut self) {
+        if self.visiting || self.st.underway() && !self.st.call || self.st.working() || self.front.0.is_null() { return; }
+        let app = format!("state|{}", self.st.focus.trim().to_lowercase());
+        if self.settings.auto_access || !self.st.private && self.settings.approved.contains(&app) { self.send(Command::Look(self.front.0 as isize)); }
+    }
+
     fn capture_focus(&mut self) {
         if self.visiting { return; }
         let fg = unsafe { GetForegroundWindow() };
@@ -1683,6 +1693,7 @@ impl App {
                     self.st.hearing = true;
                     self.st.caption = crate::call::caption(&text, self.st.private);
                     if self.live_words != text {
+                        self.look_ahead();
                         self.live_words = text;
                         self.open_spoken(false);
                         unsafe { SetTimer(Some(self.host), T_OPEN, 250, None); }
@@ -2482,7 +2493,7 @@ impl App {
         let reply_limit = ((wa.bottom - wa.top) as f32 * 0.4).max(160.0 * s).min(420.0 * s);
         let mut look = pill::Look { st: &self.st, th: &theme, ed: &self.ed, hover: self.pill.hover, pressed: self.pill.pressed, focus: self.pill.focused(),
             writing: self.writing(), caret_on: self.caret_on, scroll: self.scroll, reply_scroll: self.reply_scroll, reply_limit,
-            controls: self.pill_over || self.pill.keyboard, show_words: self.settings.show_words };
+            controls: self.pill_over || self.pill.keyboard, editor_below: false, show_words: self.settings.show_words };
         let dw = self.gfx.dwrite.clone();
         let measure = Painter { dc: None, dw: &dw, s };
         let mut hits = vec![];
@@ -2512,6 +2523,11 @@ impl App {
             self.dock = None;
             self.pill_origin(w, h, wa)
         };
+        if self.st.working() && self.st.typing() {
+            // A docked or manually placed pill can grow down instead of up.
+            let compact = (pill::ROW * s).ceil() as i32 + margin * 2;
+            look.editor_below = self.pill_origin(w, compact, wa).1 == y;
+        }
         let to = RECT { left: x, top: y, right: x + w, bottom: y + h };
         if self.prefs.shown && !still && self.drag.is_none() {
             // A reply or a question may have grown into Settings since it opened.
@@ -2670,6 +2686,7 @@ impl App {
         self.present_pill();
         if idle { self.st.inline = false; }
         self.send(Command::Ahead);
+        self.look_ahead();
         // An approval keeps its own controls. Tab reaches them, Enter alone
         // can never confirm a question that arrived while someone was typing.
         self.take_keys();
@@ -3488,6 +3505,7 @@ impl App {
         self.pill.tips(false);
         if self.ed.text.is_empty() { self.ed.voice_draft = None; }
         self.st.draft = self.ed.string();
+        if !self.ed.text.is_empty() { self.look_ahead(); }
         if self.st.underway() && self.st.access.is_none() {
             self.st.inline = true;
         }

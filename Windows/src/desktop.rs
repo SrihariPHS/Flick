@@ -27,7 +27,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-use crate::agent::{Input, Tools};
+use crate::agent::{Glance, Input, Tools};
 use crate::turn;
 use crate::util::{self, pcw, wide};
 
@@ -824,6 +824,13 @@ pub struct View {
     pub at: u32,
     /// A filtered or partial read would make old text look new at the next watch.
     watchable: bool,
+    /// Sent to the model with the request, before it asked to read anything.
+    first: bool,
+}
+
+impl View {
+    /// A list says it has the keyboard along with the item in it. The item comes later, and is the one that does.
+    fn focus(&self) -> Option<&Node> { self.nodes.iter().rfind(|n| n.focused) }
 }
 
 fn clean(s: &str, n: usize) -> String {
@@ -1099,7 +1106,7 @@ impl Uia {
     pub fn view(&self, w: &Window, find: &str, limit: usize) -> windows::core::Result<View> {
         if crate::hidden::keeps_passwords(&w.exe) {
             let text = format!("# window \"{0}\" ({0})\nThis is their password manager. Flick opens and closes it, but never reads it or works in it. That part is theirs.\n", clean(&w.app, 60));
-            return Ok(View { window: w.clone(), nodes: vec![], text, at: crate::hands::clock(), watchable: false });
+            return Ok(View { window: w.clone(), nodes: vec![], text, at: crate::hands::clock(), watchable: false, first: false });
         }
         unsafe {
             let (at, began) = (crate::hands::clock(), Instant::now());
@@ -1171,7 +1178,7 @@ impl Uia {
                 text.push_str(&format!("# other windows ALREADY OPEN (switch with open, do not open another copy): {}\n", others.join(", ")));
             }
             let watchable = wanted.is_empty() && nodes.len() - more < limit && n <= 6000;
-            Ok(View { window: w.clone(), nodes, text, at, watchable })
+            Ok(View { window: w.clone(), nodes, text, at, watchable, first: false })
         }
     }
 
@@ -1181,6 +1188,15 @@ impl Uia {
             let page = self.a.CreatePropertyCondition(UIA_ControlTypePropertyId, &windows::Win32::System::Variant::VARIANT::from(UIA_DocumentControlTypeId.0)).ok()?;
             self.node(self.a.ElementFromHandle(w.hwnd).ok()?.FindFirstBuildCache(TreeScope_Descendants, &page, &self.cache).ok()?)?.value
         }
+    }
+
+    /// The same control as it is now. None once it has gone.
+    fn again(&self, n: &Node) -> Option<Node> {
+        // A hidden box still answers, and would still take a click nobody could see.
+        let h = unsafe { n.el.CurrentNativeWindowHandle() }.ok()?;
+        if !h.is_invalid() && !unsafe { IsWindowVisible(h) }.as_bool() { return None; }
+        let now = unsafe { n.el.BuildUpdatedCache(&self.cache) }.ok().and_then(|e| self.node(e))?;
+        Some(Node { id: n.id, ..now })
     }
 
     /// What has the keyboard now.
@@ -1208,13 +1224,22 @@ impl Uia {
 }
 
 /// A quick look at a window, before anything runs, so later reads can be compared with it.
-fn glance(u: &Uia, h: HWND) -> String {
+fn glance(u: &Uia, h: HWND) -> (Glance, Option<View>) {
     if h.is_invalid() || pid_of(h) == std::process::id() {
-        return String::new();
+        return Default::default();
     }
 
-    let w = describe(unsafe { GetAncestor(h, GA_ROOTOWNER) });
-    u.view(&w, "", 150).map(|v| v.text).unwrap_or_default()
+    let own = unsafe { GetAncestor(h, GA_ROOTOWNER) };
+    let w = describe(own);
+    let Ok(mut v) = u.view(&w, "", 150) else { return Default::default() };
+    // Acted on without another read, it has to be the whole of one plain window. Web pages draw late and change under the
+    // model, so browsers and the apps made like them are read when asked.
+    let fit = v.watchable && own == unsafe { GetAncestor(h, GA_ROOT) } && unsafe { IsWindowEnabled(own) }.as_bool() && !bare(&v)
+        && v.text.len() < 6000 && !browser(&w.exe) && !class_of(own).starts_with("chrome_widgetwin");
+    let glance = Glance { app: w.app.clone(), text: v.text.clone(), fit };
+    v.watchable = false;
+    v.first = true;
+    (glance, fit.then_some(v))
 }
 
 // ------------------------------------------------------------------------------- tools
@@ -1254,7 +1279,9 @@ impl Job {
 enum Work {
     /// A new task, and how often the screen had changed hands by then.
     Fresh(u64),
-    Glance(isize, Sender<String>),
+    Glance(isize, Sender<Glance>),
+    Look(isize),
+    Adopt,
     Run(Job),
     Point(i32, i32, Sender<Option<(String, String)>>),
 }
@@ -1284,7 +1311,7 @@ impl Desk {
 }
 
 impl Tools for Desk {
-    fn prepare(&mut self, window: isize, asked: u32) -> Option<Receiver<String>> {
+    fn prepare(&mut self, window: isize, asked: u32) -> Option<Receiver<Glance>> {
         self.moved = Arc::default();
         self.fronted = Arc::default();
         self.yielded = Arc::default();
@@ -1298,6 +1325,8 @@ impl Tools for Desk {
         self.tx.send(Work::Glance(window, tx)).ok()?;
         Some(rx)
     }
+    fn look(&self, window: isize) { let _ = self.tx.send(Work::Look(window)); }
+    fn adopt(&self) { let _ = self.tx.send(Work::Adopt); }
     fn background(&self) { self.moved.store(true, Ordering::Release); }
     fn ended(&self) {
         self.epoch.fetch_add(1, Ordering::AcqRel);
@@ -1356,15 +1385,42 @@ fn worker(rx: Receiver<Work>) {
     let mut views: HashMap<isize, View> = HashMap::new();
     let mut watched = None;
     let mut seen = 0;
-    for w in rx {
+    let mut pending = None::<View>;
+    let mut early = crate::beforehand::Beforehand::<(String, (Glance, Option<View>))>::default();
+    loop {
+        let w = if early.holds() {
+            match rx.recv_timeout(Duration::from_secs(1)) {
+                Ok(w) => w,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => { early.forget(); continue; }
+                Err(_) => break,
+            }
+        } else { let Ok(w) = rx.recv() else { break }; w };
         match w {
             Work::Fresh(n) => {
                 seen = n;
                 watched = None;
+                pending = None;
                 for v in views.values_mut() { v.watchable = false; }
             }
             Work::Glance(hwnd, tx) => {
-                let _ = tx.send(glance(&uia, HWND(hwnd as _)));
+                let h = HWND(hwnd as _);
+                let (glance, view) = early.take(hwnd, Instant::now())
+                    .filter(|(title, (_, v))| *title == describe(unsafe { GetAncestor(h, GA_ROOTOWNER) }).title
+                        && v.as_ref().is_none_or(|v| unsafe { IsWindowEnabled(v.window.hwnd) }.as_bool()))
+                    .map_or_else(|| glance(&uia, h), |(_, seen)| seen);
+                pending = view;
+                let _ = tx.send(glance);
+            }
+            Work::Look(hwnd) => {
+                let began = Instant::now();
+                if early.due(hwnd, began) {
+                    let title = describe(unsafe { GetAncestor(HWND(hwnd as _), GA_ROOTOWNER) }).title;
+                    let seen = glance(&uia, HWND(hwnd as _));
+                    early.keep(hwnd, began, Instant::now(), (title, seen));
+                }
+            }
+            Work::Adopt => {
+                if let Some(v) = pending.take() { views.insert(v.window.hwnd.0 as isize, v); }
             }
             Work::Point(x, y, tx) => {
                 let _ = tx.send(uia.point(x, y));
@@ -1606,9 +1662,11 @@ fn same_name<'a>(names: impl Iterator<Item = &'a str> + Clone, want: &str) -> Op
 
 /// The control with this very name. A label beside a box often has the box's own name, so what can hold a value comes
 /// first when something is to be set, and anything but plain text otherwise.
+fn settable(role: &str) -> bool { matches!(role, "Edit" | "ComboBox" | "Document" | "CheckBox" | "RadioButton" | "Slider" | "Spinner" | "ListItem") }
+
 fn named<'a>(nodes: &'a [Node], want: &str, setting: bool) -> Option<&'a Node> {
     let rank = |n: &Node| {
-        let fits = if setting { matches!(n.role, "Edit" | "ComboBox" | "Document" | "CheckBox" | "RadioButton" | "Slider" | "Spinner" | "ListItem") } else { n.role != "Text" };
+        let fits = if setting { settable(n.role) } else { n.role != "Text" };
         (!fits, n.flags.contains(&"disabled"))
     };
     nodes.iter().filter(|n| n.name.to_lowercase() == want).min_by_key(|n| rank(n)).or_else(|| {
@@ -1647,16 +1705,49 @@ impl Finder<'_> {
     /// Finds what a step names. Once a step has run the screen is read again, for as long as something may be on its
     /// way: "Save" after Ctrl+S is the button in the box that is just opening. What turns up late has to have exactly
     /// that name, because only that name was judged.
-    fn find(&self, target: &Value, setting: bool) -> Result<Node, String> {
+    fn seek(&self, target: &Value, setting: bool) -> Result<Node, String> {
         if stopped() { return Err(STOPPED.into()); }
         let missing = || format!("nothing labelled {target} in {}", self.window.app);
         let name = target.as_str().ok_or_else(missing)?;
-        if name.strip_prefix('e').is_some_and(|n| n.parse::<usize>().is_ok()) {
+        let by_id = name.strip_prefix('e').is_some_and(|n| n.parse::<usize>().is_ok());
+        // A setting must not follow a checkbox label onto a replacement field.
+        let original = if setting { element(self.ids, target, true).or_else(|| element(self.start, target, true)) } else { None };
+        let checkbox = original.filter(|n| n.role == "CheckBox");
+        let changed = || format!("the checkbox {target} changed or is ambiguous. Read the window again before continuing");
+        let check = |view: &View, n: &Node| {
+            if let Some(old) = checkbox {
+                // A tab or a button may share a box's name; only something that can be set could be mistaken for it.
+                if unsafe { runtime_id(&n.el) != runtime_id(&old.el) } || n.name != old.name || n.role != old.role
+                    || !by_id && view.nodes.iter().any(|other| other.id != n.id && settable(other.role) && other.name.to_lowercase() == n.name.to_lowercase()) {
+                    return Err(changed());
+                }
+            }
+            Ok(())
+        };
+        if let Some(old) = checkbox {
+            // By id: ask that one control again. Reading the whole window for each box costs more than the press.
+            if by_id {
+                let just_read = element(self.start, target, true).filter(|_| self.ran == 0 && unsafe { !runtime_id(&old.el).is_empty() }).cloned();
+                // A list that was sorted again can hand this box to another row.
+                if self.ran == 0 { if let Some(n) = &just_read { same_row(self.ids, element(self.ids, target, true), self.start, n.id, name).map_err(|_| changed())?; } }
+                let n = just_read.or_else(|| self.uia.again(old)).ok_or_else(changed)?;
+                check(self.start, &n)?;
+                // Gone since it was read. Being pushed below the fold by the step before is not that.
+                if !sized(n.rect) && sized(old.rect) { return Err(changed()); }
+                return Ok(n);
+            }
+            if let Some(n) = element(self.start, target, true).filter(|_| self.ran == 0) {
+                check(self.start, n)?;
+                same_row(self.ids, element(self.ids, target, true), self.start, n.id, name).map_err(|_| changed())?;
+                return self.late(n, &self.start.text);
+            }
+        }
+        if by_id {
             return element(self.ids, target, setting).or_else(|| element(self.start, target, setting)).cloned().ok_or_else(|| format!("{target} is not on screen any more. Read the window again"));
         }
         let want = name.trim().to_lowercase();
         if self.ran == 0 {
-            if let Some(n) = element(self.ids, target, setting) { return Ok(n.clone()); }
+            if checkbox.is_none() { if let Some(n) = element(self.ids, target, setting) { return Ok(n.clone()); } }
             if let Some(n) = named(&self.start.nodes, &want, setting) { return self.late(n, &self.start.text); }
         }
         let end = Instant::now() + Duration::from_millis(if self.ran == 0 { 500 } else { 6000 });
@@ -1671,6 +1762,7 @@ impl Finder<'_> {
                 if let Some(n) = named(&v.nodes, &want, setting) {
                     if !n.flags.contains(&"disabled") || Instant::now() > end {
                         if Instant::now() > end { util::log(&format!("a step waited {} ms for its control", began.elapsed().as_millis())); }
+                        check(&v, n)?;
                         return self.late(n, &v.text);
                     }
                 }
@@ -1685,8 +1777,50 @@ impl Finder<'_> {
             }
             std::thread::sleep(Duration::from_millis(80));
         }
+        if checkbox.is_some() { return Err(changed()); }
         element(self.ids, target, setting).cloned().ok_or_else(missing)
     }
+
+    /// The only way a step gets its control, so none can skip what an Allow was given for.
+    fn find(&self, target: &Value, setting: bool) -> Result<Node, String> {
+        let n = self.seek(target, setting)?;
+        if self.agreed { self.same_place(element(self.ids, target, setting), n.id, &target.to_string())?; }
+        Ok(n)
+    }
+
+    /// A step that was allowed is for what was selected, written and in that place when the card came up.
+    fn still_allowed(&self, step: &Value) -> Result<(), String> {
+        if !self.agreed || self.ran > 0 { return Ok(()); }
+        fn items(v: &View) -> Vec<(&str, bool)> { v.nodes.iter().filter(|n| matches!(n.role, "ListItem" | "TreeItem" | "DataItem")).map(|n| (n.name.as_str(), n.flags.contains(&"selected"))).collect() }
+        fn boxes(v: &View) -> Vec<(&str, &str)> { v.nodes.iter().filter(|n| matches!(n.role, "Edit" | "ComboBox")).map(|n| (n.name.as_str(), n.value.as_deref().unwrap_or(""))).collect() }
+        let changed = |now: &View| {
+            if crate::outcome::reselected(&items(self.ids), &items(now)) { return Some("what is selected".to_string()); }
+            crate::outcome::rewritten(&boxes(self.ids), &boxes(now), now.watchable).map(|name| format!("what \"{name}\" holds"))
+        };
+        let mut what = changed(self.start);
+        if what.is_some() && !self.start.watchable { if let Some(v) = self.longer() { what = changed(&v); } }
+        if let Some(what) = what {
+            return Err(format!("{what} changed since this was allowed. Nothing was pressed. Read the window again"));
+        }
+        // Where a picture was clicked, or the keyboard is, only the control's own name was compared until here.
+        let point = step.get("click").or_else(|| step.get("double_click")).and_then(Value::as_array).and_then(|p| Some((p.first()?.as_f64()? as i32, p.get(1)?.as_f64()? as i32)));
+        let held = if let Some((x, y)) = point {
+            self.start.nodes.iter().filter(|n| !n.name.is_empty() && x >= n.rect.left && x < n.rect.right && y >= n.rect.top && y < n.rect.bottom)
+                .min_by_key(|n| (n.rect.right - n.rect.left) as i64 * (n.rect.bottom - n.rect.top) as i64)
+        } else if step.get("key").is_some() { self.start.focus() } else { None };
+        match held {
+            Some(n) => self.same_place(self.ids.nodes.iter().find(|o| o.id == n.id), n.id, &format!("\"{}\"", n.name)),
+            None => Ok(()),
+        }
+    }
+
+    fn same_place(&self, asked: Option<&Node>, found: u32, what: &str) -> Result<(), String> {
+        let longer = (!self.start.watchable && !self.start.nodes.iter().any(|n| n.id == found)).then(|| self.longer()).flatten();
+        same_row(self.ids, asked, longer.as_ref().unwrap_or(self.start), found, what)
+    }
+
+    /// A read stops at some hundreds of controls, and what was allowed can be further down.
+    fn longer(&self) -> Option<View> { self.uia.view(self.window, "", 6000).ok() }
 
     fn late(&self, n: &Node, view: &str) -> Result<Node, String> {
         match crate::safety::agreed(&n.name, view) {
@@ -1853,6 +1987,39 @@ fn a_box_that_runs_off_its_window_is_clicked_where_it_shows() {
     assert_eq!(points(RECT { left: 40, top: 900, right: 640, bottom: 990 }, window).len(), 1);
 }
 
+/// A press that was allowed goes only to a button with the same things beside it as when it was asked about.
+fn same_row(asked: &View, old: Option<&Node>, now: &View, found: u32, what: &str) -> Result<(), String> {
+    let line = |v: &View, node: Option<&Node>| node.map(|n| {
+        let said: Vec<(u32, RECT, String)> = v.nodes.iter().map(|o| (o.id, o.rect, format!("{} {}", o.name, o.value.as_deref().unwrap_or("")).trim().to_string())).collect();
+        let at = |r: RECT| (r.left, r.top, r.bottom);
+        crate::outcome::beside(said.iter().map(|(id, r, s)| (*id, at(*r), s.as_str())), n.id, at(n.rect))
+    });
+    match (line(asked, old), line(now, now.nodes.iter().find(|n| n.id == found))) {
+        (Some(a), Some(b)) if a == b => Ok(()),
+        _ => Err(format!("what is beside {what} changed since it was allowed. Nothing was pressed. Read the window again")),
+    }
+}
+
+fn sized(r: RECT) -> bool { r.right > r.left && r.bottom > r.top }
+
+/// The model planned on a read it was sent with the request. Everything it names there has to be as it was, or nothing runs.
+fn unchanged(sent: &View, now: &View, steps: &[Value]) -> Result<(), String> {
+    for step in steps {
+        for (kind, setting) in [("click", false), ("double_click", false), ("right_click", false), ("set", true), ("select", false), ("toggle", false), ("expand", false), ("scroll", false)] {
+            let Some(target) = step.get(kind).filter(|t| t.is_string()) else { continue };
+            let by_id = target.as_str().and_then(|s| s.strip_prefix('e')).is_some_and(|n| n.parse::<u32>().is_ok());
+            let Some(old) = element(sent, target, setting) else {
+                if by_id { return Err(format!("{target} is not on screen any more. Read the window again")); }
+                continue;
+            };
+            let same = element(now, target, setting).is_some_and(|new| same_row(sent, Some(old), now, new.id, "it").is_ok() && new.name == old.name && new.role == old.role && new.value == old.value && new.flags.contains(&"disabled") == old.flags.contains(&"disabled")
+                && unsafe { runtime_id(&new.el) == runtime_id(&old.el) });
+            if !same { return Err(format!("{target} is not on screen any more. Read the window again")); }
+        }
+    }
+    Ok(())
+}
+
 /// A control can change what it says between the read and the press: Report becomes Send. What was judged, and maybe
 /// allowed, was the old name, so nothing else is pressed. A count that goes up is still the same control.
 fn same_still(n: &Node) -> Result<(), String> {
@@ -1988,14 +2155,19 @@ unsafe fn enter_text(e: &IUIAutomationElement, text: &str) -> bool {
 }
 
 /// Gives a control its value the way that kind of control takes one. None: it is a plain text field.
-unsafe fn set_value(uia: &Uia, w: &Window, n: &Node, value: &Value) -> Option<Result<String, String>> {
+unsafe fn set_value(uia: &Uia, w: &Window, n: &Node, value: &Value, confirmed_box: &mut Option<bool>) -> Option<Result<String, String>> {
     let said = |v: &str| Ok(format!("set {} \"{}\" to {}", n.role, n.name, clean(v, 60)));
     if matches!(n.role, "CheckBox" | "RadioButton" | "Button") {
         if let Some(p) = pattern::<IUIAutomationTogglePattern>(&n.el, UIA_TogglePatternId) {
             let Some(on) = as_switch(value) else { return Some(Err(format!("{} \"{}\" takes true or false", n.role, n.name))) };
             for _ in 0..3 {
                 if stopped() { return Some(Err(STOPPED.into())); }
-                if p.CurrentToggleState().is_ok_and(|s| (s == ToggleState_On) == on && s != ToggleState_Indeterminate) { return Some(said(if on { "on" } else { "off" })); }
+                if p.CurrentToggleState().is_ok_and(|s| (s == ToggleState_On) == on && s != ToggleState_Indeterminate) {
+                    *confirmed_box = (n.role == "CheckBox").then_some(on);
+                    return Some(said(if on { "on" } else { "off" }));
+                }
+                // Told to its window, even a greyed-out box would change.
+                if n.flags.contains(&"disabled") { return Some(Err(format!("{} \"{}\" is disabled", n.role, n.name))); }
                 // The usual way brings some older apps to the front. Telling its window directly doesn't.
                 let was = p.CurrentToggleState().ok();
                 if told(n) {
@@ -2027,7 +2199,7 @@ unsafe fn set_value(uia: &Uia, w: &Window, n: &Node, value: &Value) -> Option<Re
         let busy = || Some(Err(format!("{} \"{}\" does not answer, because its app is busy. Read the window again before going on", n.role, n.name)));
         let (Some(lo), Some(hi)) = (asked(h, POSITION + 1), asked(h, POSITION + 2)) else { return busy() };
         let (lo, hi) = (lo as f64, hi as f64);
-        if want < lo || want > hi { return Some(Err(format!("\"{}\" goes from {lo} to {hi}", n.name))); }
+        if !want.is_finite() || want < lo || want > hi { return Some(Err(format!("\"{}\" goes from {lo} to {hi}", n.name))); }
         let at = want.round() as i32 as usize;
         tell(h, POSITION + 5, 1, at as isize);
         // Its window hears of it as if the knob had been let go there.
@@ -2035,7 +2207,8 @@ unsafe fn set_value(uia: &Uia, w: &Window, n: &Node, value: &Value) -> Option<Re
         if let Ok(parent) = GetParent(h) { tell(parent, across, 4 | (at & 0xffff) << 16, h.0 as isize); tell(parent, across, 8, h.0 as isize); }
         // What it was told waits for it while it is busy.
         return match asked(h, POSITION) {
-            Some(now) => Some(said(&now.to_string())),
+            Some(now) if now == at as isize => Some(said(&now.to_string())),
+            Some(now) => Some(Err(format!("requested {want} for \"{}\", but it shows {now}. Read the window again", n.name))),
             None => busy(),
         };
     }
@@ -2044,8 +2217,17 @@ unsafe fn set_value(uia: &Uia, w: &Window, n: &Node, value: &Value) -> Option<Re
         if let Some(p) = pattern::<IUIAutomationRangeValuePattern>(&n.el, UIA_RangeValuePatternId).filter(|p| p.CurrentMaximum().unwrap_or(f64::MAX) > p.CurrentMinimum().unwrap_or(f64::MIN)) {
             let Ok(want) = as_text(value).trim().trim_end_matches('%').trim().parse::<f64>() else { return Some(Err(format!("{} \"{}\" takes a number", n.role, n.name))) };
             let (lo, hi) = (p.CurrentMinimum().unwrap_or(f64::MIN), p.CurrentMaximum().unwrap_or(f64::MAX));
-            if want < lo || want > hi { return Some(Err(format!("\"{}\" goes from {lo} to {hi}", n.name))); }
-            return Some(p.SetValue(want).map_err(|e| format!("couldn't set \"{}\": {e}", n.name)).and_then(|_| said(&p.CurrentValue().unwrap_or(want).to_string())));
+            if !want.is_finite() || want < lo || want > hi { return Some(Err(format!("\"{}\" goes from {lo} to {hi}", n.name))); }
+            if stopped() { return Some(Err(STOPPED.into())); }
+            if let Err(e) = p.SetValue(want) { return Some(Err(format!("couldn't set \"{}\": {e}", n.name))); }
+            // A successful write can snap back. Never substitute the requested number for a missing observation.
+            let end = Instant::now() + Duration::from_millis(300);
+            while p.CurrentValue().is_ok_and(|now| now != want) && Instant::now() < end && !stopped() { std::thread::sleep(Duration::from_millis(10)); }
+            return Some(match p.CurrentValue() {
+                Ok(now) if now == want => said(&now.to_string()),
+                Ok(now) => Err(format!("requested {want} for \"{}\", but it shows {now}. Read the window again", n.name)),
+                Err(_) => Err(format!("couldn't confirm {want} for \"{}\". Read the window again", n.name)),
+            });
         }
     }
     if n.role == "ComboBox" {
@@ -2336,7 +2518,8 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
         if there { j.fronted.store(true, Ordering::Release); CHOSEN.store(w.hwnd.0 as isize, Ordering::Relaxed); }
         there
     };
-    let unread = !background && here() && !views.contains_key(&(w.hwnd.0 as isize));
+    // A read the model was sent unasked is no look at the window since a click.
+    let unread = !background && here() && views.get(&(w.hwnd.0 as isize)).is_none_or(|v| v.first);
     let mut stayed = !background && fits_behind(&steps[0]) && taken();
     if !background && !stayed && !forward() {
         return Err(format!("Couldn't bring {} to the front. Ask the person to click it, then try again.", w.app));
@@ -2350,15 +2533,18 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
     // Ids refer to the last read the model saw, when there was one.
     let last = views.remove(&(w.hwnd.0 as isize));
     let ids = last.as_ref().unwrap_or(&before_view);
+    if ids.first { unchanged(ids, &before_view, &steps)?; }
     let before_windows = window_list(w.pid);
     aim(app, &w);
     let mut did = vec![];
+    let mut boxes = HashMap::new();
+    let mut only_boxes = true;
     // The box has said that it took the last thing typed.
     let sure = std::cell::Cell::new(false);
     // Text put by hand into something that can't say what it holds.
     let unproved = std::cell::RefCell::new(None::<String>);
     // What had the keyboard when it was last looked at, and when that was. Null: nobody knows.
-    let keyboard = std::cell::RefCell::new(ids.nodes.iter().find(|n| n.focused).map(|n| (unsafe { runtime_id(&n.el) }, ids.at)));
+    let keyboard = std::cell::RefCell::new(ids.focus().map(|n| (unsafe { runtime_id(&n.el) }, ids.at)));
     // What had it before a key that opens something to type into.
     let opener = std::cell::RefCell::new(None::<(String, Vec<i32>)>);
     // Lives while steps go on behind the person's window, and never while Flick itself takes the front.
@@ -2380,11 +2566,14 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
         }
         if behind && !here() { guard.borrow_mut().get_or_insert_with(|| crate::hands::guard(place.root, w.pid, j.yielded.clone())); }
         let at = Finder { uia, window: &w, ids, start: &before_view, ran: i, agreed: args["_agreed"].as_bool() == Some(true) };
+        let mut confirmed_box = None;
         let mut run = |background: bool| -> Result<String, String> { unsafe {
             // They can have gone to another window while a control was looked for, or its app was busy.
             let still = || if stopped() { Err(STOPPED.to_string()) } else if background || here() { Ok(()) } else { Err(format!("nothing more was done, as this needs {IN_FRONT}")) };
             // What is at a point was judged when the model chose it. It can be something else by the time of the click.
             let by_now = |found: &Option<(String, String)>| match found {
+                _ if args["_agreed"].as_bool() == Some(true) && (found.is_none() || args["_point"] != json!(found)) =>
+                    Err("The control at that point changed since approval. Nothing was pressed. Look again.".to_string()),
                 Some((role, name)) if args["_agreed"].as_bool() != Some(true) && crate::safety::presses(role, name) => Err(format!("{role} \"{name}\" is there by now, and that needs the person's say-so. Nothing was pressed. Read the window, then press it as a step of its own")),
                 _ => Ok(()),
             };
@@ -2395,6 +2584,7 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
                     if [now.left, now.top, now.right, now.bottom].map(i64::from) != [l, t, r, b] { return Err("the window has moved or changed size since that picture, so nothing was pressed. Take a new screenshot".into()); }
                 }
             }
+            at.still_allowed(step)?;
             let find = |t: &Value, setting: bool| { let n = at.find(t, setting)?; still()?; Ok::<Node, String>(n) };
             if let Some(t) = step.get("click") {
                 if let Value::Array(p) = t {
@@ -2438,7 +2628,10 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
                     let new = crate::files::rename(w.hwnd, &w.title, &n.name, &as_text(&step["value"]))?;
                     return Ok(format!("renamed \"{}\" to \"{new}\"", n.name));
                 }
-                if let Some(done) = set_value(uia, &w, n, &step["value"]) {
+                if let Some(done) = set_value(uia, &w, n, &step["value"], &mut confirmed_box) {
+                    if let Some(on) = confirmed_box {
+                        boxes.insert(n.id, (n.clone(), if on { "on" } else { "off" }));
+                    }
                     labels.push((n.role.to_string(), n.name.clone()));
                     return done;
                 }
@@ -2668,6 +2861,12 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
                 break;
             }
         }
+        only_boxes &= confirmed_box.is_some();
+        if confirmed_box.is_some() && !behind && !background && !browser(&w.exe) && place.has(theirs) && here()
+            && steps.get(i + 1).is_some_and(|s| s.get("set").is_some() && s["value"].is_boolean()) {
+            repay(&owed, &give_back, &place);
+            continue;
+        }
         // Some apps come to the front by themselves when one of their controls is used. Yours goes straight back there.
         let end = Instant::now() + Duration::from_millis(40);
         loop {
@@ -2708,6 +2907,24 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
             }
         }
         lost = !failed && !sure.get() && after.as_ref().is_ok_and(|v| !landed(&all, &before_view, v));
+    }
+    // A later setting or the app itself can undo an earlier one. Reuse the settled view.
+    if !failed && only_boxes && !boxes.is_empty() {
+        let form = after.as_ref().ok().filter(|v| v.window.hwnd == w.hwnd);
+        for (id, (set, state)) in boxes {
+            let holds = |n: &Node| n.role == "CheckBox" && n.name == set.name && n.flags.contains(&state);
+            // A long form is read only so far. A box past that point is asked itself.
+            let confirmed = form.is_some_and(|v| match v.nodes.iter().find(|n| n.id == id) {
+                Some(n) => holds(n),
+                None => !v.watchable && uia.again(&set).as_ref().is_some_and(|n| sized(n.rect) && holds(n)),
+            });
+            let name = &set.name;
+            if !confirmed {
+                failed = true;
+                did.push(format!("final check failed: couldn't confirm CheckBox \"{name}\" is {state}. Read the form before continuing. Do not repeat completed steps."));
+                break;
+            }
+        }
     }
     // What changed, measured here rather than claimed by anyone.
     let mut out = format!("did: {}\n", did.join("; "));

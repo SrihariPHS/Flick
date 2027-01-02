@@ -410,10 +410,32 @@ Composer
 [In]::Type('count slowly')
 [In]::Chord([uint16[]]@(0x0D))
 Start-Sleep -Seconds 1
+$beforeEdit = Hit 'pill' 'Stop' 3
+Check (Press 'pill' 'Composer') 'open a correction while running'
+$draft = 'make it shorter'
+if (Focus-Composer) { [In]::Type($draft) }
+Check (Soon { (Pill).draft -ceq $draft }) 'the correction is still unsent'
+$send = Hit 'pill' 'Send' 2
+$cancel = Hit 'pill' 'Stop' 2
+Check ($beforeEdit -and $send -and $cancel -and $send.x -lt $cancel.x -and
+    $beforeEdit.x -eq $cancel.x -and $beforeEdit.y -eq $cancel.y) 'Stop stays in place beside Add to task'
+$buttons = @(Pill-Children | Where-Object { $_.Current.IsEnabled })
+$stopButton = @($buttons | Where-Object { $_.Current.Name -eq 'Stop' })
+$addButton = @($buttons | Where-Object { $_.Current.Name -like 'Add to task *' })
+Check ($stopButton.Count -eq 1 -and $addButton.Count -eq 1 -and
+    $addButton[0].Current.BoundingRectangle.Right -le $stopButton[0].Current.BoundingRectangle.Left) 'UI Automation exposes distinct Stop and Add to task buttons'
+if ($cancel -and $send -and [In]::Front() -eq 'Flick pill') {
+    foreach ($name in 'Stop','Add to task *') {
+        [In]::Chord([uint16[]]@(0x09))
+        Check (Soon { @(Pill-Children | Where-Object { $_.Current.HasKeyboardFocus -and $_.Current.Name -like $name }).Count -eq 1 } 2) "Tab reaches $name"
+    }
+    Shot '09c-correction'
+} else { Check $false 'the running editor has the keyboard and both buttons' }
 Mark
 Check (Press 'pill' 'Stop') 'Stop can be pressed'
 Check (LogHas 'task finished: stopped' 15) 'Stop works first time'
 Start-Sleep -Milliseconds 400
 $s = Pill
 Check ($s.visible -and $s.title -eq 'Stopped') 'the pill stays after Stop'
+Check ($s.draft -ceq $draft -and (LogCount 'task finished: stopped') -eq 1) 'Stop leaves the correction unsent and cancels once'
 Finish

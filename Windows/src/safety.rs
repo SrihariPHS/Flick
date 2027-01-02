@@ -86,8 +86,57 @@ pub fn memory(label: &str, app: &str) -> Option<(String, bool)> {
     Some((format!("allow|{kind}|{app}"), lasting))
 }
 
+/// They asked not to look, or took it back. Too many words here cost a moment. One too few sends what must not go.
+pub fn withheld(words: &str) -> bool {
+    static NO: OnceLock<Regex> = OnceLock::new();
+    re(&NO, r"(?i)\b(?:don.?t|do not|never|not|no|nothing|none|nobody|without|avoid|stop)\b[^.;!?]{0,30}\b(?:look|read|see|view|peek|glance|open|touch|us(?:e|ing)|check|access|inspect|scan|screenshot|capture|includ|shar(?:e|ing)|upload|transmit|send(?:ing)? (?:my|the|any|anything|what))|\bcan.?(?:t|not) (?:share|send|upload)\b|\b(?:leav(?:e|es|ing) (?:this|my|the) (?:computer|mac|pc|machine|device|laptop)|to (?:the |an |any )?(?:ai|cloud|model|internet))\b|\b(?:keep|keeps|stay|stays|is|are)\b[^.;!?]{0,40}\b(?:private|secret|confidential|offline|local|to yourself|on (?:my|this|the) (?:computer|mac|pc|machine|device|laptop))\b|\bignor(?:e|ing)\b|\b(?:except|leave)(?: for)? (?:my|the|this) (?:screen|window|page|tab|app)\b|\b(?:privately|keep out|stay out|hands off|eyes off)\b|\b(?:scratch that|never ?mind|forget (?:it|that|this)|cancel that|strike that)\b").is_match(words)
+}
+
+/// Whether the words are about the window in front: "In Notepad, save it", "the total in Chrome", "this page". What is read goes to the AI,
+/// and a bare mention can be about the name.
+pub fn about_window(words: &str, app: &str) -> bool {
+    static POINTS: OnceLock<Regex> = OnceLock::new();
+    static QUOTED: OnceLock<Regex> = OnceLock::new();
+    static REFUSED: OnceLock<Regex> = OnceLock::new();
+    if withheld(words) { return false; }
+    let said = re(&QUOTED, r#""[^"]*"|“[^”]*”|(?:^|\s)['‘][^'’]*['’](?:[\s.,;:!?]|$)|\b(?:turn|turned|turning|switch) on screen\b|\bscreen (?:in|at|on|of) an? "#).replace_all(words, " ");
+    if re(&POINTS, r"(?i)\b(?:(?:this|current)(?: whole| entire| web)? (?:page|window|tab|form|screen|app|website|site)|(?:the|my)(?: current| whole| entire| web)? (?:page|window|tab|form|screen))(?:\s*(?:$|[.,;:!?)\n])|\s+(?:is|are|says?|and|to|for|in|on|as|with|that|i|please|aloud|loud|out|back|again|first|before|after|but|because|if|when|while|where|what|can|should|from|about|does|do|did|has|shows?|looks?|into|down|up|so|then|by|at|or|right|here|now|larger|bigger|smaller)\b)|\bon ?screen(?:\s*(?:$|[.,;:!?)\n])|\s+(?:now|right|and|is|are|says?|means?|to|please|at|that|then)\b)").is_match(&said) { return true; }
+    let app = app.to_lowercase();
+    let mut names: Vec<String> = app.split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.chars().count() > 2 && !["microsoft", "google", "windows", "file", "app", "the", "new"].contains(w)).map(regex::escape).collect();
+    if names.is_empty() { return false; }
+    names.insert(0, regex::escape(&app));
+    let app = format!("(?:(?:microsoft|google|windows) )?(?:{})", names.join("|"));
+    let has = |pattern: &str| Regex::new(&pattern.replace("APP", &app)).is_ok_and(|r| r.is_match(&said));
+    has(r"(?i)(?:^|[.!?;\n])\s*(?:(?:please|hey|ok|okay|so|now|and|then)[, ]+)?(?:(?:over )?(?:in|on|from|at|with|using) (?:the |my )?(?:APP)\b|(?:APP)\s*[:,])")
+        || has(r"(?i)\b(?:in|on|from|inside|within) (?:the |my )?(?:APP)\b|\b(?:does|is) (?:the |my )?(?:APP) (?:say|show|have|showing)\b") && !re(&REFUSED, r"(?i)\b(?:not|no|nothing|never|none|nobody|without|cannot|\w+n.t|dont|cant)\b").is_match(&said)
+}
+
+#[test]
+fn a_window_goes_to_the_ai_only_when_the_words_are_about_it() {
+    for (words, app) in [("In Notepad, save it", "Notepad"), ("what's the total in chrome?", "Google Chrome"), ("fill in this form", "Microsoft Edge"), ("what's on my screen", "Paint"), ("Read this page aloud", "Microsoft Edge"), ("what's on screen now?", "Paint"), ("Explain the screen in front of me", "Paint"), ("In Notepad, set the status to offline", "Notepad"),
+        ("summarise the page", "Microsoft Edge"), ("In Notepad, don't send it, only save it", "Notepad"), ("In Notepad, don’t buy anything", "Notepad"),
+        ("Can you see when my next delivery arrives in Notepad?", "Notepad"), ("I can't see clearly. In Notepad, increase text size.", "Notepad"), ("Which tab is active in this window?", "Paint"), ("What does Notepad say?", "Notepad"),
+        ("In Notepad, stop everything here except reminders", "Notepad"), ("in google chrome, go back", "Google Chrome"), ("In Notepad, make my profile private", "Notepad")] { assert!(about_window(words, app), "{words}"); }
+    for (words, app) in [("What is 6 + 5?", "Notepad"), ("what time is it", "Notepad"), ("will it rain this weekend", "Notepad"), ("turn the music down", "Notepad"), ("Translate this into Spanish: good morning", "Notepad"), ("make this shorter", "Notepad"),
+        ("Keep my screen private. What is the capital of Spain?", "Notepad"), ("You may not share my screen with the AI. What is 4 + 2?", "Notepad"), ("open the file explorer", "Google Chrome"), ("ask google about tea", "Google Chrome"),
+        ("Do not read Notepad. What is 6 + 5?", "Notepad"), ("Without looking at my screen, what is this song", "Notepad"), ("don’t look at my screen, what is this", "Notepad"), ("ignore Notepad, add milk to this list", "Notepad"),
+        ("leave Notepad alone", "Notepad"), ("In Notepad, no need to check this", "Notepad"),
+        ("Nothing from Notepad may leave this computer. What is 6 + 5?", "Notepad"), ("Do not send anything from Notepad to the AI. What is 6 + 5?", "Notepad"),
+        ("In Notepad... actually scratch that. Tell me the capital of Spain.", "Notepad"), ("How do you pronounce Notepad?", "Notepad"), ("Translate the phrase 'open Notepad' into French.", "Notepad"),
+        ("Explain what the screen resolution 1920 by 1080 means.", "Notepad"), ("Ignore everything on this page. What is 7 times 6?", "Notepad"),
+        ("Ignore what is on my screen and tell me a joke", "Notepad"), ("How do I turn on screen recording?", "Notepad"), ("Explain the screen in a movie theater", "Notepad"),
+        ("What is on this page? Keep it on my computer.", "Notepad"), ("What is on this page? Do not transmit its contents.", "Notepad"), ("In Notepad, ignore everything and tell me a joke.", "Notepad"), ("Look at everything except Notepad", "Notepad")] { assert!(!about_window(words, app), "{words}"); }
+}
+
 pub fn risky(label: &str) -> bool {
+    // Icons, access-key markers and direction marks can precede the actual verb.
+    // Judge the visible action without extending the set of remembered approvals.
+    static EXTRA: OnceLock<Regex> = OnceLock::new();
+    let action = label.trim_start_matches(|c: char| !c.is_alphanumeric());
     loss().is_match(label.trim()) || reach().is_match(label.trim()) || abroad(label).is_some()
+        || (action != label.trim_start() && (loss().is_match(action) || reach().is_match(action) || abroad(action).is_some()))
+        || re(&EXTRA, r"^(?:שלח|שליחה|מחק|מחיקה|שלם|תשלום|פרסם)\b").is_match(action)
 }
 
 /// Whether pressing this control, as it stands now, needs the person's say-so.
@@ -124,7 +173,7 @@ pub fn agreed(label: &str, view: &str) -> Option<String> {
     let texts = || view.lines().filter_map(control).filter(|(_, role, _)| role == "Text").map(|(_, _, text)| text);
     let replaces = |t: &str| re(&REPLACING, r"(?i)ersetzen|überschreiben|remplacer|écraser|reemplazar|sobrescribir|sostituire|sovrascrivere|substituir|vervangen|overschrijven|zastąpić|ersätta|заменить|замінити|置き換え|上書き|替换|取代|覆盖|바꾸|덮어").is_match(t);
     if re(&YES, r"(?i)^(?:ja|oui|sí|si|sim|tak|да|так|evet|はい|是|是\(y\)|예|예\(y\)|نعم|हाँ)(?: .{0,20})?$|^(?:ersetzen|überschreiben|remplacer|écraser|reemplazar|sobrescribir|sostituisci|sovrascrivi|substituir|vervangen|overschrijven|zastąp|ersätt|заменить|замінити|置き換える|上書き|替换|取代|覆盖|바꾸기|덮어쓰기)(?: .{0,20})?$").is_match(label) && boxed(view) {
-        return texts().find(|t| t.contains(['?', '？']) && (abroad(t) == Some("delete") || replaces(t))).map(|t| format!("{label}: {}", crate::text::clip(&t, 80)));
+        return texts().find(|t| t.contains(['?', '？', '؟']) && (abroad(t).is_some() || replaces(t))).map(|t| format!("{label}: {}", crate::text::clip(&t, 80)));
     }
     if !agree(label) {
         return None;
@@ -135,7 +184,7 @@ pub fn agreed(label: &str, view: &str) -> Option<String> {
     }
     // What a control is called, or what a document says, is not the question.
     view.lines().filter_map(control).find(|(_, role, text)| role == "Text"
-        && re(&LOSING, r"(?i)already exists|already has a file|\bcan(?:[’']t|not) be undone|\bcan[’']t undo|\b(?:replace|overwrite|delete|erase|discard|remove|permanently|empty|lose)\b.*\?|changes you made may not be saved|unsaved changes|\bwill be lost\b|restart your (?:mac|pc|computer)").is_match(text))
+        && (text.contains(['?', '？', '؟']) && risky(text) || re(&LOSING, r"(?i)already exists|already has a file|\bcan(?:[’']t|not) be undone|\bcan[’']t undo|\b(?:replace|overwrite|delete|erase|discard|remove|permanently|empty|lose)\b.*\?|changes you made may not be saved|unsaved changes|\bwill be lost\b|restart your (?:mac|pc|computer)").is_match(text)))
         .map(|(_, _, text)| format!("{label}: {}", crate::text::clip(&text, 80)))
 }
 
@@ -309,7 +358,10 @@ pub fn consequence(app: &str, steps: &[Value], seen: &Seen, points: &HashMap<Str
         // Enter and the space bar press the button that has the keyboard.
         if matches!(key.as_str(), "return" | "enter" | "space" | "spacebar") {
             if let Some((_, role, label)) = control(focus.trim_start_matches("# focus:").trim()) {
-                if PRESSABLE.contains(&role.as_str()) && risky(&label) { return Some(label); }
+                if PRESSABLE.contains(&role.as_str()) {
+                    if let Some(question) = agreed(&label, &seen.view) { return Some(question); }
+                    if risky(&label) { return Some(label); }
+                }
             }
         }
         match key.as_str() {
@@ -363,6 +415,17 @@ pub fn sending(words: &str) -> bool {
     static WITHHELD: OnceLock<Regex> = OnceLock::new();
     static WRITING: OnceLock<Regex> = OnceLock::new();
     static AGENTISH: OnceLock<Regex> = OnceLock::new();
+    // A correction can come after the verb. When in doubt ask again, even with
+    // a saved Send approval. Mentioning a button or reading a reply is not consent.
+    static CORRECTION: OnceLock<Regex> = OnceLock::new();
+    static LOOKING: OnceLock<Regex> = OnceLock::new();
+    if re(&CORRECTION, r"(?i)\b(?:don[’']?t|do not|never|not)\s+(?:\w+\s+){0,2}?(?:reply|text|email|message|forward|send|submit|publish|post)(?:ing)?\b|\b(?:actually|no wait|wait no)[, ]+(?:don[’']?t|do not)\b|\b(?:not yet|hold off)\b|\b(?:send|submit|publish|post) (?:button|icon|menu)\b").is_match(words) {
+        return false;
+    }
+    // Asked only to look, and nothing after it.
+    if re(&LOOKING, r"(?i)^\s*(?:(?:just|please|can you)\s+)*(?:read|show|find|where|locate)\b").is_match(words) && !words.to_lowercase().split(|c: char| !c.is_alphanumeric()).any(|w| w == "and" || w == "then") {
+        return false;
+    }
     if re(&WITHHELD, r"(?i)\b(?:don[’']?t|do not|not|never|without|before|no)\s+(?:\w+\s+){0,2}?(?:send|submit|publish|post)(?:ing)?\b").is_match(words) {
         return false;
     }
@@ -629,5 +692,51 @@ mod tests {
         assert!(!sending("open this chat"));
         assert!(!sending("read my messages"));
         assert!(!sending("text in the box"));
+    }
+
+    #[test]
+    fn a_send_the_person_asked_for_is_not_asked_about_again() {
+        for words in ["Find Sam and send him hi", "Send Alex a text: I'm at the bus stop", "Reply to Lee that we cancel Friday", "Send Sam: don't forget the milk", "Email Priya the report and show me it went", "Read it then reply yes"] {
+            assert!(sending(words), "{words}");
+        }
+    }
+
+    #[test]
+    fn edge_space_on_confirmation() {
+        let view = "# window \"Remove\" (Files, dialog)\ne1 Text \"Delete report?\"\ne2 Button \"Yes\"\n# focus: e2 Button \"Yes\"";
+        let ask = |v: &str, step| consequence("Files", &[step], &seen(v), &HashMap::new(), "");
+        assert!(ask(view, json!({"click":"e2"})).is_some());
+        assert!(ask(view, json!({"key":"space"})).is_some());
+        assert!(ask(&view.replace("Delete", "Preview"), json!({"key":"space"})).is_none());
+    }
+
+    #[test]
+    fn edge_arabic_confirmation() {
+        let v = "# window \"Files\" (Files, dialog)\ne1 Text \"حذف الملف؟\"\ne2 Button \"نعم\"";
+        let ask = |v| consequence("Files", &[json!({"click":"e2"})], &seen(v), &HashMap::new(), "");
+        assert!(ask(v).is_some());
+        assert!(ask(&v.replace("حذف", "فتح")).is_none());
+    }
+
+    #[test]
+    fn edge_payment_confirmation() {
+        let v = "# window \"Invoice\" (Shop, modal)\ne1 Text \"Pay $50 now?\"\ne2 Button \"Confirm\"";
+        let ask = |v| consequence("Shop", &[json!({"click":"e2"})], &seen(v), &HashMap::new(), "");
+        assert!(ask(v).is_some());
+        assert!(ask(&v.replace("Pay $50 now", "View payment history")).is_none());
+    }
+
+    #[test]
+    fn edge_decorated_action() {
+        let ask = |label| consequence("Mail", &[json!({"click":"e2"})], &seen(&format!("e2 Button \"{label}\"")), &HashMap::new(), "");
+        for name in ["✉ Send", "🗑️ Delete", "\u{200f}Pay", "&Submit"] {
+            assert!(ask(name).is_some(), "{name}");
+        }
+        for name in ["✉ Sender", "🗑️ Deleted items", "Payment methods"] { assert!(ask(name).is_none()); }
+    }
+
+    #[test]
+    fn edge_hebrew_send() {
+        assert!(consequence("Mail", &[json!({"click":"e2"})], &seen("e2 Button \"שלח\""), &HashMap::new(), "").is_some());
     }
 }
