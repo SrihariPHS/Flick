@@ -308,7 +308,7 @@ private func readOnce(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
     func note(_ line: String) { snap.entries.append(Entry(id: nil, text: line)) }
 
     /// `row` collects the plain text of a table row, printed as one line instead of one per cell.
-    final class RowText { var columns: [String] = [] }
+    final class RowText { var columns: [String] = []; var start = 0 }
 
     func noteSearch(_ node: Node, of total: Int) {
         if node.searched > 0, node.searched < total { note("# window note: searched only the first \(node.searched) of \(total) rows; for the rest use the app's own search or scroll") }
@@ -348,7 +348,7 @@ private func readOnce(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
         // Inside a table row plain text joins the row's own line; anything you can operate keeps its own id.
         if let row, !isFocused || role == "StaticText", ["StaticText", "Image", "Cell"].contains(role) || (role == "TextField" && !(value.isEmpty && label.isEmpty)) {
             let s = value.isEmpty ? label : value
-            if role != "Cell", !s.isEmpty, row.columns.last != s { row.columns.append(clip(s, 80)) }
+            if role != "Cell", !s.isEmpty, row.columns.count == row.start || row.columns.last != s { row.columns.append(clip(s, 80)) }
             for child in node.children { show(child, cell: cell, row: row) }
             return
         }
@@ -388,13 +388,24 @@ private func readOnce(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
                 note("# rows \(number(a, 0))-\(number(b, rows.count - 1)) of \(table.total) in view (state with find searches all)")
             }
             noteSearch(node, of: table.total)
+            // A page's sheet has a cell that is chosen. Without this the model takes a picture, or double-clicks and edits what was there.
+            if snap.hasWebContent, rows.contains(where: { $0.children.contains { $0.role == "Cell" && ($0[.selected] as? Bool) == true } }) {
+                note("# cells of a row, from c1: {set:\"e15c2\",value:\"…\"} types into the 2nd and confirms it")
+            }
             for (i, r) in rows.enumerated() {
                 let number = number(r, i)
                 let slot = snap.entries.count
                 snap.entries.append(Entry(id: "", text: "", role: "Row", target: .element(r.element), cells: r.children.map(\.element), place: options.frames ? frame(r.element) : nil))
                 let collected = RowText()
-                for (c, cell) in r.children.enumerated() { show(cell, cell: "[r\(number),c\(c + 1)]", row: collected) }
-                let joined = collected.columns.joined(separator: " | ")
+                for (c, cell) in r.children.enumerated() {
+                    let held = snap.entries.count
+                    show(cell, cell: "[r\(number),c\(c + 1)]", row: collected)
+                    // A page's sheet: the cell to fill in is an empty one, and two alike are two.
+                    guard snap.hasWebContent else { continue }
+                    if collected.columns.count == collected.start, snap.entries.count == held { collected.columns.append("") }
+                    collected.start = collected.columns.count
+                }
+                let joined = collected.columns.allSatisfy(\.isEmpty) ? "" : collected.columns.joined(separator: " | ")
                 var line = "Row[r\(number)]" + (joined.isEmpty ? "" : " \"\(joined)\"")
                 if (r[.selected] as? Bool) == true { line += " *selected" }
                 if (r[.disclosing] as? Bool) == true { line += " (expanded)" }

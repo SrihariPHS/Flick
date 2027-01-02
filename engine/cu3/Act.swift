@@ -1160,13 +1160,14 @@ final class Act {
 
     private func set(_ e: AXUIElement, _ value: Any) throws {
         // e12c2 names the cell. What takes a value is the one field in it.
-        if roleOf(e) == "Cell", !canSet(e, kAXValueAttribute) {
+        // A page's cell can say that it takes one and then ignore it.
+        if roleOf(e) == "Cell", isWeb(e) || !canSet(e, kAXValueAttribute) {
             let fields = attrList(e, kAXChildrenAttribute).filter { textRoles.contains(roleOf($0)) }
             if fields.count == 1, attrString(fields[0], kAXFilenameAttribute) == nil { return try set(fields[0], value) }
         }
         let role = roleOf(e), subrole = (attrString(e, kAXSubroleAttribute) ?? "")
         switch role {
-        case "Cell" where !canSet(e, kAXValueAttribute) && isWeb(e): try fillCell(e, "\(value)")
+        case "Cell" where isWeb(e): try fillCell(e, "\(value)")
         case "CheckBox", "RadioButton", "Switch", "Toggle":
             let word = "\(value)".lowercased(), on = ["1", "true", "on", "yes", "checked"].contains(word)
             guard on || ["0", "false", "off", "no", "unchecked", ""].contains(word) else { throw CUError("needs true or false") }

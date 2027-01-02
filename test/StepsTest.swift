@@ -67,7 +67,7 @@ func AXUIElementSetAttributeValue(_ e: AXUIElement, _ name: CFString, _ value: C
     n.value = text
     return .success
 }
-func AXUIElementIsAttributeSettable(_ e: AXUIElement, _ name: CFString, _ out: UnsafeMutablePointer<DarwinBoolean>) -> AXError { out.pointee = false; return .success }
+func AXUIElementIsAttributeSettable(_ e: AXUIElement, _ name: CFString, _ out: UnsafeMutablePointer<DarwinBoolean>) -> AXError { out.pointee = DarwinBoolean(El.all[ElementKey(e)]?.role == "Cell" && El.all[ElementKey(e)]?.press != nil); return .success }
 func AXUIElementSetMessagingTimeout(_ e: AXUIElement, _ seconds: Float) -> AXError { .success }
 func AXUIElementCopyElementAtPosition(_ app: AXUIElement, _ x: Float, _ y: Float, _ out: UnsafeMutablePointer<AXUIElement?>) -> AXError {
     func under(_ n: El) -> El? { n.children.lazy.compactMap(under).first ?? (n.role == "Cell" && n.area.contains(CGPoint(x: Double(x), y: Double(y))) ? n : nil) }
