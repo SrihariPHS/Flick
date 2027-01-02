@@ -6,7 +6,7 @@ final class El {
     let element: AXUIElement
     var role: String, label: String, value = "", children: [El] = [], gone = false
     weak var parent: El?
-    var press: (() -> Void)?, selected: Bool?
+    var press: (() -> Void)?, selected: Bool?, help: String?
     var area = CGRect(x: 10, y: 10, width: 100, height: 20)
     init(_ role: String, _ label: String = "", value: String = "", _ children: [El] = []) {
         El.next += 1
@@ -35,6 +35,8 @@ func AXUIElementCopyAttributeValue(_ e: AXUIElement, _ name: CFString, _ out: Un
     if n.gone { return .invalidUIElement }
     var area = n.area
     switch name as String {
+    case kAXSubroleAttribute where n.label == "STATUS": out.pointee = "AXApplicationStatus" as CFString
+    case kAXHelpAttribute where n.help != nil: out.pointee = n.help! as CFString
     case kAXRoleAttribute: out.pointee = ("AX" + n.role) as CFString
     case kAXTitleAttribute: out.pointee = n.label as CFString
     case kAXValueAttribute: out.pointee = n.value as CFString
@@ -96,7 +98,8 @@ extension Act {
     fileprivate func read(_ options: ReadOptions = ReadOptions()) -> Snapshot {
         let snap = Snapshot()
         func show(_ n: El) {
-            if n.role == "Row", !n.label.isEmpty { snap.entries.append(Entry(id: "", text: "Row \(n.label)", role: "Row", label: n.label, target: .element(n.element), cells: n.children.map(\.element))) }
+            if n.role == "Group", !n.label.isEmpty { snap.entries.append(Entry(id: "", text: "Group \"\(n.label)\"", role: "Group", label: n.label, target: .element(n.element))) }
+            if n.role == "Row", !n.label.isEmpty { snap.entries.append(Entry(id: "", text: "Row[r\((n.parent?.children.firstIndex { $0 === n } ?? 0) + 1)] \"\(n.label)\"", role: "Row", label: n.label, target: .element(n.element), cells: n.children.map(\.element))) }
             if !["Group", "WebArea", "Window", "Menu", "Row"].contains(n.role) {
                 var line = "\(n.role) \"\(n.label)\""
                 if toggles.contains(n.role) { line += n.value == "1" ? " on" : n.value == "0" ? " off" : "" }
@@ -359,7 +362,7 @@ func cells() {
     mem.targets["e99"] = Entry(id: "e99", text: "Row", role: "Row", target: .element(field.parent!.parent!.element), cells: [field.parent!.element])
     let ok = r.go([["set": "e99c1", "value": "new"]])
     check("cell: a cell with a field in it takes the field's value", ok && field.value == "new", r.error)
-    for (name, kind, want) in [("fills two", "sheet", ["48", "62.50"]), ("a page that keeps another number", "clamp", ["148", "26.50"]), ("a list of mail gets no keys", "mail", ["", "26.50"]), ("a grid that does nothing gets one key", "deaf", ["", "26.50"])] {
+    for (name, kind, want) in [("fills two", "sheet", ["48", "62.50"]), ("a page that says what it was before", "note", ["148", "26.50"]), ("a page that keeps another number", "clamp", ["148", "26.50"]), ("a list of mail gets no keys", "mail", ["", "26.50"]), ("a grid that does nothing gets one key", "deaf", ["", "26.50"])] {
         var values = ["", "26.50"], chosen = -1, editing: String?, keys: [String] = []
         let holder0 = El("Group"); var grid = El("Table")
         func draw() {
@@ -369,6 +372,7 @@ func cells() {
                 let cell = El("Cell", "C\(i + 3), \(shown.isEmpty ? "empty" : shown)")
                 cell.area.origin.y = Double(10 + 40 * i); cell.area.size.width += Double(10 * shown.count)
                 if kind != "mail" { cell.selected = i == chosen }
+                if kind == "note" { cell.add(El("StaticText", "Previous value: 48")); cell.add(El("StaticText", "48")) }
                 cell.press = { chosen = i; draw() }
                 grid.add(El("Row", "", [cell]))
             }
@@ -379,11 +383,11 @@ func cells() {
         keyboard = { k in
             keys.append(k)
             if kind == "deaf" { return }
-            if k == "return" { values[chosen] = kind == "clamp" ? "148" : editing ?? values[chosen]; editing = nil; chosen += 1 } else { editing = (editing ?? "") + k }
+            if k == "return" { values[chosen] = kind == "clamp" || kind == "note" ? "148" : editing ?? values[chosen]; editing = nil; chosen += 1 } else { editing = (editing ?? "") + k }
             draw()
         }
         let steps = [["set": r.id("C3, empty"), "value": "48"], ["set": r.id("C4, 26.50"), "value": "62.50"]]
-        if kind == "clamp" {
+        if kind == "clamp" || kind == "note" {
             let went = r.go([steps[0]])
             check("grid: \(name) is told", went && values == want && r.act.notes.contains { $0.contains("148") }, "\(r.error) \(r.act.notes)")
             keyboard = nil; holder = nil
@@ -453,13 +457,40 @@ func others() throws {
         let ok = r.go([["click": r.id("One less")], ["expect": r.id("3"), "value": "2", "timeout": 0.2]])
         check("expect: the number of \(what)", ok == want, r.error)
     }
-    for (who, want) in [("Bob", false), ("Alice", true)] {
-        let title = El("Heading", "Alice"), box = El("CheckBox", "Notifications", value: "0")
-        box.press = { title.label = who; box.replace(with: El("CheckBox", "Notifications", value: "1")) }
+    for (was, now, want) in [("Alice", "Bob", false), ("May", "June", false), ("Order 123", "Order 456", false), ("Alice", "Alice", true), ("Off", "On", true)] {
+        let title = El("Heading", was), box = El("CheckBox", "Notifications", value: "0")
+        box.press = { title.label = now; box.replace(with: El("CheckBox", "Notifications", value: "1")) }
         let r = Run { $0.add(title); $0.add(box) }
-        check("checkbox: drawn again under \(who)", r.go([["set": r.id("Notifications"), "value": true]]) == want, r.error)
+        check("checkbox: drawn again, \(was) then \(now)", r.go([["set": r.id("Notifications"), "value": true]]) == want, r.error)
+    }
+    // What the press may change beside itself, and what means it is another thing by now.
+    let (group, row1, row2) = (El("Group"), row("10"), row("10"))
+    let three = row("10")
+    let r = Run { $0.add(group); $0.add(row1.0); $0.add(row2.0) }
+    let id = r.id("Sam | 10")
+    row1.0.remove(); row2.0.replace(with: three.0); r.act.read()
+    check("rows: one of two alike is gone and the other drawn again", !r.go([["set": id + "c1", "value": "90"]]) && three.1.value == "10", r.error)
+    for (mode, was, now, presses) in [("plain", "Green tea", "Coffee", 1), ("status around a heading", "Green tea", "Coffee", 1), ("link", "Green tea", "Coffee", 1), ("nested", "Green tea", "Coffee", 1), ("long page", "Green tea", "Coffee", 1),
+                                      ("group", "Green tea", "Coffee", 1), ("reuse", "Green tea", "Coffee", 1), ("separate", "Green tea", "Coffee", 1), ("item", "Item 123", "Item 456", 1), ("size", "128 GB", "256 GB", 1),
+                                      ("count", "3", "2", 2), ("quantity", "Qty: 3", "Qty: 2", 2), ("total", "Total $9.00", "Total $6.00", 2), ("status", "upside down", "on its side", 2), ("separate count", "3", "2", 2)] {
+        var log = [String]()
+        let name = El(mode == "link" ? "Link" : mode == "status" ? "StaticText" : "Heading", was), all = El("Group", mode == "group" ? was : ""), inner = El("Group")
+        if mode == "long page" { for _ in 0..<300 { all.add(El("StaticText", "x")) } }
+        if mode.hasPrefix("status") { all.add(El("Group", "STATUS", [name])) } else if mode != "group" { all.add(name) }
+        if mode == "nested" { inner.add(El("StaticText", "Quantity")); all.add(inner) }
+        func button() -> El {
+            let b = El("Button", "One less")
+            b.press = { log.append(name.label); name.label = now; if mode == "group" { all.label = now }; if mode != "reuse" { b.replace(with: button()) } }
+            return b
+        }
+        (mode == "nested" ? inner : all).add(button())
+        let r = Run { $0.add(all) }, id = r.id("One less")
+        r.go(mode.hasPrefix("separate") ? [["click": id], ["click": id]] : [["click": id, "times": 2]])
+        check("repeat: \(was) then \(now), \(mode)", log.count == presses, "\(r.error) \(log)")
     }
     for (what, build, asks) in [("Send beside the page", { outer.add(El("Button", "Send")) }, true), ("the browser's own Forward", { outer.add(El("Group", "", ["Back", "Forward", "Reload page"].map { El("Button", $0) })) }, false),
+                                ("Forward among a mail's buttons", { outer.add(El("Group", "", ["Back", "Reply", "Forward", "Reload"].map { El("Button", $0) })) }, true),
+                                ("Forward with help that says it sends", { let f = El("Button", "Forward"); f.help = "Send message to another recipient"; outer.add(El("Group", "", [El("Button", "Back"), f, El("Button", "Reload")])) }, true),
                                 ("Forward for a message", { outer.add(El("Group", "", ["Reply", "Forward"].map { El("Button", $0) })) }, true)] as [(String, () -> Void, Bool)] {
         let field = El("TextField", "Message")
         let r = Run { $0.add(field); build() }

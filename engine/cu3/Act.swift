@@ -301,72 +301,112 @@ final class Act {
 
     // MARK: A button that is drawn again between two presses
 
-    private struct Spot { let role: String, label: String, window: AXUIElement?, path: [String], about: String, only: Bool, risky: Bool }
+    /// A control among everything else that is on screen with it. `item`: the words of its row or list item, if it is in one.
+    fileprivate struct Spot { let role: String, label: String, window: AXUIElement?, page: [Entry], at: Int, item: [String]?, path: [String], only: Bool, risky: Bool }
 
-    private func spot(_ t: Target) -> Spot? {
-        guard case .element(let e) = t, let entry = mem.latest?.entries.first(where: { if case .element(let x)? = $0.target { return same(x, e) }; return false }),
-              entry.isControl, !entry.label.isEmpty else { return nil }
-        let place = place(of: e)
+    private func spot(_ e: AXUIElement, in snap: Snapshot?) -> Spot? {
+        guard let snap, !snap.narrowed, !snap.partial, !snap.unanswered else { return nil }
+        let page = snap.entries.filter { $0.id != nil }
+        guard let at = page.firstIndex(where: { if case .element(let x)? = $0.target { return same(x, e) }; return false }) else { return nil }
+        let entry = page[at], (path, item) = place(of: e)
         // Each of these is pressed by itself, with its own yes.
         let risky = (names(e) + [entry.label]).contains { name in
             name.range(of: #"\b(delete|pay|send|post|submit)\b"#, options: [.regularExpression, .caseInsensitive]) != nil
                 || session.host?.stopBefore?.firstMatch(in: name, range: NSRange(name.startIndex..., in: name)) != nil
         }
-        return Spot(role: entry.role, label: entry.label, window: topWindow(attrElement(e, kAXWindowAttribute)), path: place.path, about: place.about,
-                    only: mem.latest!.entries.filter { $0.role == entry.role && $0.label == entry.label }.count == 1, risky: risky)
+        return Spot(role: entry.role, label: entry.label, window: topWindow(attrElement(e, kAXWindowAttribute)), page: page, at: at, item: item, path: path,
+                    only: page.filter { $0.role == entry.role && $0.label == entry.label }.count == 1, risky: risky)
     }
 
+    private static let number = #"[+\-−]?\s*\p{Sc}?\s*\d[\d.,:/ ]*\s*(?:\p{Sc}|%|°[CF]?|[ap]m)?"#
+    private static let counts = try! NSRegularExpression(pattern: #"^\W*(?:(qty|quantity|amount|count|total|subtotal|items|basket|cart)\W*"# + number + #"|"# + number + #"\s*(items?)?)\W*$"#, options: .caseInsensitive)
     private static let months = [DateFormatter(), { let f = DateFormatter(); f.locale = Locale(identifier: "en"); return f }()]
-        .flatMap { $0.monthSymbols + $0.standaloneMonthSymbols + $0.shortMonthSymbols + $0.shortStandaloneMonthSymbols }
-        .map(NSRegularExpression.escapedPattern).joined(separator: "|")
+        .flatMap { $0.monthSymbols + $0.standaloneMonthSymbols + $0.shortMonthSymbols }.map(NSRegularExpression.escapedPattern).joined(separator: "|")
 
-    /// What a text is about. Counts, prices, times, months and on or off are what a press changes. The number in "Order 123" stays.
-    private static func lasting(_ s: String) -> String {
-        var s = s
-        for p in [#"(?i)\b(?:"# + months + #")\b"#, #"(?i)\b(?:on|off|enabled|disabled)\b"#, #"(?i)\b(?:qty|quantity|amount|count|total|subtotal|items?|page|step|x)\W{0,3}\d[\d.,:]*"#,
-                  #"\p{Sc}\s*\d[\d.,]*|\d+(?:[.,:/]\d+)+|\d+\s*(?:%|°|\p{Sc})|^\W*\d+"#] {
-            s = s.replacingOccurrences(of: p, with: " ", options: .regularExpression)
-        }
-        return s.contains(where: \.isLetter) ? s.filter { $0.isLetter || $0.isNumber } : ""
+    /// The words that say what something is. Only a text that is a count, a price or a time and nothing more may change:
+    /// "Order 123" and "128 GB" are names. A calendar's own button also changes the month.
+    private static func name(_ s: String, calendar: Bool = false) -> String {
+        s.components(separatedBy: " | ").map { part in
+            var t = part.trimmingCharacters(in: .whitespacesAndNewlines)
+            if calendar { t = t.replacingOccurrences(of: "(?i)^(?:" + months + #")\b\W*"#, with: "", options: .regularExpression) }
+            guard let m = counts.firstMatch(in: t, range: NSRange(t.startIndex..., in: t)) else { return t }
+            return [1, 2].compactMap { Range(m.range(at: $0), in: t).map { String(t[$0]) } }.joined()
+        }.joined(separator: "|")
     }
 
-    /// Where a control is in its row or list item, or else in the window, and the words of that row or of the nearest
-    /// part of the page that has any. What a page announces by itself, like "Saved", names nothing.
-    private func place(of e: AXUIElement) -> (path: [String], about: String) {
-        var left = 160
-        func announces(_ n: AXUIElement) -> Bool {
-            guard roleOf(n) == "Group" else { return false }
-            if let live = attrString(n, "AXARIALive"), !live.isEmpty, live != "off" { return true }
-            return ["AXApplicationStatus", "AXApplicationAlert", "AXApplicationLog", "AXApplicationTimer"].contains(attrString(n, kAXSubroleAttribute) ?? "")
+    private static func isCalendar(_ label: String) -> Bool { label.range(of: #"(?i)\b(?:next|previous|prev)\W+(?:month|year)\b"#, options: .regularExpression) != nil }
+
+    /// What a page reports about itself, with the role made for that.
+    private func isStatus(_ e: Entry) -> Bool {
+        guard ["Text", "StaticText"].contains(e.role), case .element(let x)? = e.target else { return false }
+        var node: AXUIElement? = x
+        for _ in 0..<3 {
+            guard let n = node, roleOf(n) != "WebArea" else { return false }
+            if attrString(n, kAXSubroleAttribute) == "AXApplicationStatus" { return true }
+            node = attrElement(n, kAXParentAttribute)
         }
-        func words(_ n: AXUIElement, _ depth: Int) -> String {
-            guard left > 0, !same(n, e), !presses.contains(roleOf(n)), !announces(n) else { return "" }
-            left -= 1
-            let role = roleOf(n)
-            // What is in a field is not its name.
-            let own = role == "TextField" ? attrString(n, kAXTitleAttribute).flatMap { $0.isEmpty ? nil : $0 } ?? attrString(n, kAXDescriptionAttribute) ?? ""
-                : ["StaticText", "Heading"].contains(role) ? nameOf(n) : ""
-            return depth > 0 ? attrList(n, kAXChildrenAttribute).reduce(Act.lasting(own)) { $0 + words($1, depth - 1) } : Act.lasting(own)
+        return false
+    }
+
+    /// Is this what stood there before? Either its row or list item still has the same words, wherever that is now, or
+    /// it stands in the same place on a page where nothing else has changed but counts and the page's own status.
+    private func isSame(_ was: Spot, _ now: Spot, toggled: Bool = false) -> Bool {
+        guard was.role == now.role, sameWindow(was.window, now.window) else { return false }
+        if let a = was.item, let b = now.item { return a == b && was.path == now.path }
+        guard was.item == nil, now.item == nil else { return false }
+        let calendar = Act.isCalendar(was.label)
+        func name(_ e: Entry) -> String { toggled && ["on", "off"].contains(e.label.lowercased()) ? "" : Act.name(e.label, calendar: calendar) }
+        func fits(_ page: [Entry], _ at: Int) -> Bool {
+            page.count == was.page.count && at == was.at && zip(was.page, page).enumerated().allSatisfy { i, pair in
+                i == at || pair.0.role == pair.1.role && (name(pair.0) == name(pair.1) || isStatus(pair.1))
+            }
         }
-        var node = e, path: [String] = [], near = ""
+        if fits(now.page, now.at) { return true }
+        // "Saved" may have come.
+        guard now.page.count > was.page.count else { return false }
+        let known = Set(was.page.map(name)), me = now.page[now.at].id
+        let rest = now.page.filter { $0.id == me || known.contains(name($0)) || !isStatus($0) }
+        return rest.firstIndex { $0.id == me }.map { fits(rest, $0) } ?? false
+    }
+
+    /// Where a control is in its row or list item and all the words there, or nil for those if it is in none or there are too many to read.
+    private func place(of e: AXUIElement) -> (path: [String], item: [String]?) {
+        var node = e, path: [String] = []
         for _ in 0..<60 {
             guard let up = attrElement(node, kAXParentAttribute) else { break }
-            if roleOf(node) == "Row" || roleOf(up) == "List" { left = 160; return (path, words(node, 8)) }
+            if roleOf(node) == "Row" || roleOf(up) == "List" {
+                var left = 200, words: [String] = []
+                func add(_ n: AXUIElement) {
+                    left -= 1
+                    guard left > 0, !same(n, e) else { return }
+                    // What is in a field is not its name.
+                    let own = textRoles.contains(roleOf(n)) ? attrString(n, kAXTitleAttribute).flatMap { $0.isEmpty ? nil : $0 } ?? attrString(n, kAXDescriptionAttribute) ?? "" : nameOf(n)
+                    let name = Act.name(own)
+                    if !name.isEmpty { words.append(name) }
+                    attrList(n, kAXChildrenAttribute).forEach(add)
+                }
+                attrList(node, kAXChildrenAttribute).forEach(add)
+                return (path, left > 0 && !words.isEmpty ? words : nil)
+            }
             let role = roleOf(node)
             path.append("\(role) \(attrList(up, kAXChildrenAttribute).filter { roleOf($0) == role }.firstIndex { same($0, node) } ?? -1)")
             if roleOf(up) == "Window" { break }
-            if near.isEmpty { left = 160; near = words(up, 8) }
             node = up
         }
-        return (path, near)
+        return (path, nil)
     }
 
-    /// The next of several presses. A page may have drawn the button again: the one element that took its place gets it.
+    /// Buttons that are there to bring something else on.
+    private static func leadsOn(_ label: String) -> Bool { label.range(of: #"(?i)^\W*$|\b(?:next|previous|prev|back|forward|later|earlier|scroll|page|up|down)\b"#, options: .regularExpression) != nil && label.range(of: #"^[+\-−\s]*$"#, options: .regularExpression) == nil }
+
+    /// The next of several presses. A page may have drawn the button again, or put something else beside it.
     private func follow(_ was: Spot, _ t: Target, done: Int) throws -> Target {
         waitQuiet(pid, atMost: 0.3)
-        guard case .element(let old) = t, isGone(old) else { return t }
+        guard case .element(let old) = t else { return t }
+        let gone = isGone(old)
+        if !gone, Act.leadsOn(was.label) { return t }
         func refuse(_ why: String) -> CUError { CUError("pressed \(done) time\(done == 1 ? "" : "s"), then the page drew it again and \(why): look before pressing on") }
-        if was.risky { throw refuse("\"\(clip(was.label, 60))\" is pressed one at a time") }
+        if gone, was.risky { throw refuse("\"\(clip(was.label, 60))\" is pressed one at a time") }
         var found: [Entry] = []
         _ = settledFor(0.5) {
             let now = read()
@@ -374,10 +414,9 @@ final class Act {
             return !found.isEmpty || session.isCancelled
         }
         guard !session.isCancelled else { throw CUError("stopped") }
-        guard was.only, found.count == 1, case .element(let new)? = found[0].target else { throw refuse(found.isEmpty ? "it is gone" : "more than one is called that") }
-        let place = place(of: new)
-        guard sameWindow(topWindow(attrElement(new, kAXWindowAttribute)), was.window), place.path == was.path else { throw refuse("it is somewhere else") }
-        guard place.about == was.about else { throw refuse("what is around it has changed") }
+        if !gone { found = found.filter { if case .element(let x)? = $0.target { return same(x, old) }; return false } }
+        guard was.only || !gone, found.count == 1, case .element(let new)? = found[0].target else { throw refuse(found.isEmpty ? "it is gone" : "more than one is called that") }
+        guard let now = spot(new, in: mem.latest), isSame(was, now) else { throw refuse("something around it has changed") }
         return .element(new)
     }
 
@@ -637,11 +676,14 @@ final class Act {
         }
     }
 
-    /// Beside Back and Reload, outside the page. A Forward for a message stands beside neither.
+    /// In a bar that holds the buttons of a browser and nothing else, or in a browser itself, and called nothing else.
     private func isBrowsersForward(_ e: AXUIElement) -> Bool {
-        guard !isWeb(e), let bar = attrElement(e, kAXParentAttribute) else { return false }
-        let beside = Set(attrList(bar, kAXChildrenAttribute).filter { roleOf($0) == "Button" }.flatMap(names))
-        return beside.contains("Back") && beside.contains { ["Reload", "Reload page", "Reload this page", "Refresh", "Stop"].contains($0) }
+        let own = names(e).filter { !$0.isEmpty }
+        guard !isWeb(e), own.allSatisfy({ $0 == "Forward" || session.host?.stops($0) != true }), let bar = attrElement(e, kAXParentAttribute) else { return false }
+        let beside = Set(attrList(bar, kAXChildrenAttribute).filter { roleOf($0) == "Button" }.map(nameOf))
+        guard beside.contains("Back"), !beside.isDisjoint(with: ["Reload", "Reload page", "Reload this page"]) else { return false }
+        return beside.isSubset(of: ["Back", "Forward", "Reload", "Reload page", "Reload this page", "Stop", "Home"])
+            || NSRunningApplication(processIdentifier: pid)?.bundleURL.map { NSWorkspace.shared.urlsForApplications(toOpen: URL(string: "https://example.com")!).contains($0) } == true
     }
 
     /// Type text in which a line end, a tab or a space could press something: those one at a time, each looked at first.
@@ -722,7 +764,13 @@ final class Act {
             let resume = host?.ran == 0 ? host?.resumeClicks ?? 0 : 0
             guard (0..<(times * count)).contains(resume) else { throw CUError("invalid click continuation") }
             let first = resume / count
-            let was = times > 1 ? spot(t) : nil
+            // The same button named again in a later step is another press of it.
+            var id: String?
+            if case .name(let n) = ref, again.contains(n) { id = n }
+            if let id, let was = pressedBefore[id] { t = try follow(was, t, done: 1) }
+            var was: Spot?
+            if times > 1 || id != nil, case .element(let e) = t { was = id.flatMap { pressedBefore[$0] } ?? spot(e, in: mem.latest) }
+            if let id { pressedBefore[id] = was }
             for i in first..<times {
                 if i > first {
                     syncEvents()
@@ -1122,7 +1170,7 @@ final class Act {
     // actual element, even when it was already correct or named another way.
     struct Setting { let role: String?, value: String, near: Double?; var home: Home? = nil }
     /// Where a text field stands, when its name is the only one of its kind there.
-    struct Home { let label: String, titles: [String?], page: AXUIElement?, address: URL?, about: String }
+    struct Home { let label: String, titles: [String?], page: AXUIElement?, address: URL?; fileprivate let spot: Spot }
     private var requested: [ElementKey: Setting] = [:]
 
     private var heldValues: [ElementKey: () -> Bool] = [:]  // a date or a drawn cell has no plain value in the view, so each is asked itself
@@ -1144,19 +1192,20 @@ final class Act {
             if role == "Window" { break }
             node = attrElement(n, kAXParentAttribute)
         }
+        guard let spot = spot(e, in: mem.latest) else { return nil }
         // A window can keep its own name while the page in it takes another.
         let titles = [all.first { $0.text.hasPrefix("# window") }?.text] + [kAXTitleAttribute, kAXDescriptionAttribute].map { a in page.flatMap { attrString($0, a) } }
-        return Home(label: label, titles: titles, page: page, address: page.flatMap { attr($0, "AXURL") as? URL }, about: place(of: e).about)
+        return Home(label: label, titles: titles, page: page, address: page.flatMap { attr($0, "AXURL") as? URL }, spot: spot)
     }
     private func alike(_ a: Home, _ b: Home) -> Bool {
-        guard a.label == b.label, a.titles == b.titles, a.address == b.address, a.about == b.about else { return false }
+        guard a.label == b.label, a.titles == b.titles, a.address == b.address, isSame(a.spot, b.spot) else { return false }
         guard let x = a.page, let y = b.page else { return false }  // outside a page there is too little to compare
         return same(x, y)
     }
 
     /// A page can draw a control again when it is pressed. It is the same one only if it was and is the one control of
     /// its role and name, and it keeps the id, so that a following step still finds it. It is never pressed again.
-    private func drawnAgain(_ e: AXUIElement, in before: Snapshot, of window: AXUIElement?, about: String, showing want: String) -> AXUIElement? {
+    private func drawnAgain(_ e: AXUIElement, in before: Snapshot, from stood: Spot, showing want: String) -> AXUIElement? {
         guard let was = before.entries.first(where: { if case .element(let x)? = $0.target { return same(x, e) }; return false }),
               let id = was.id, !was.label.isEmpty else { return nil }
         func alike(_ s: Snapshot) -> [Entry] { s.entries.filter { $0.id != nil && $0.role == was.role && $0.label == was.label } }
@@ -1165,7 +1214,7 @@ final class Act {
         _ = settledFor(0.5) {
             let now = read(), all = alike(now)
             guard !now.partial, !now.unanswered, all.count == 1, case .element(let new)? = all[0].target, !same(new, e),
-                  sameWindow(topWindow(attrElement(new, kAXWindowAttribute)), window), place(of: new).about == about,
+                  spot(new, in: now).map({ isSame(stood, $0, toggled: true) }) == true,
                   all[0].value == want, let at = now.entries.firstIndex(where: { $0.id == all[0].id }) else { return session.isCancelled }
             found = new
             now.entries[at].id = id
@@ -1268,14 +1317,14 @@ final class Act {
             guard before == (on ? "0" : "1") || (on && before == "2") else {
                 throw CUError("the control is mixed or unreadable; nothing was pressed")
             }
-            let shown = mem.latest, window = topWindow(attrElement(e, kAXWindowAttribute)), about = place(of: e).about
+            let shown = mem.latest, stood = spot(e, in: shown)
             calm()
             try ask(names(e), of: e)
             let ready = try state()
             if ready == want { return }
             guard !session.isCancelled, ready == before, perform(e, kAXPressAction) else { throw CUError("could not press it") }
             if (try? settled({ try state() == want })) != true {
-                guard let new = shown.flatMap({ drawnAgain(e, in: $0, of: window, about: about, showing: want) }) else {
+                guard let shown, let stood, let new = drawnAgain(e, in: shown, from: stood, showing: want) else {
                     _ = try state()
                     throw CUError("pressed, but could not confirm it is \(on ? "on" : "off")")
                 }
@@ -1384,11 +1433,12 @@ final class Act {
         // A cell reads "48" or "C3, 48". 148 is another value.
         let wanted = tidied(s)
         func kept() -> Bool {
-            for line in (words() ?? "").components(separatedBy: "\n") {
-                if tidied(line) == wanted { return true }
-                for sign in [", ", ": "] { if let at = line.range(of: sign), tidied(String(line[at.upperBound...])) == wanted { return true } }
-            }
-            return false
+            guard let cell = here() else { return false }
+            // What the cell says it holds. Else its name without "C3, ", or the one text in it.
+            let value = text(attr(cell, kAXValueAttribute))
+            if !value.isEmpty { return tidied(value) == wanted }
+            let name = nameOf(cell).replacingOccurrences(of: #"^[A-Z]{1,3}\d+[,:]?\s+"#, with: "", options: .regularExpression), inside = attrList(cell, kAXChildrenAttribute)
+            return tidied(name.isEmpty && inside.count == 1 ? nameOf(inside[0]) : name) == wanted
         }
         try askAbout(e)
         try click(.element(e), right: false, count: 1, mods: [])
@@ -1844,33 +1894,27 @@ final class Act {
 
     /// A check: true now or within `timeout`, else the act stops here and says what was there instead.
     /// Where a text stands that a later step expects to change, as a page that counts draws the number again and its id is gone.
-    private struct Standing { let role: String, path: [String], about: String, after: String, page: String }
-    private var expected: [String: Standing] = [:]
-
-    private func standing(_ at: Int, in entries: [Entry], like was: Standing? = nil) -> Standing? {
-        guard case .element(let e)? = entries[at].target, isWeb(e) else { return nil }
-        let before = entries[..<at].last { $0.id != nil && !Act.lasting($0.label).isEmpty }.map { $0.role + Act.lasting($0.label) } ?? ""
-        let page = entries.first { $0.role == "WebArea" }?.label ?? ""
-        if let was, was.after != before || was.page != page { return nil }
-        let place = place(of: e)
-        return Standing(role: entries[at].role, path: place.path, about: place.about, after: before, page: page)
-    }
+    private var expected: [String: Spot] = [:]
+    private var again: Set<String> = [], pressedBefore: [String: Spot] = [:]
 
     func noteExpected(_ steps: [Step]) {
-        guard let entries = mem.latest?.entries else { return }
+        guard let snap = mem.latest else { return }
+        var once: Set<String> = []
+        for case .click(.name(let id), false, 1, _, _) in steps where Act.isId(id) && !once.insert(id).inserted { again.insert(id) }
         for case .expect(.name(let id), _?, _, _) in steps where Act.isId(id) {
-            if let at = entries.firstIndex(where: { $0.id == id }), ["Text", "StaticText"].contains(entries[at].role) { expected[id] = standing(at, in: entries) }
+            guard let entry = snap.entries.first(where: { $0.id == id }), ["Text", "StaticText"].contains(entry.role), case .element(let e)? = entry.target, isWeb(e) else { continue }
+            expected[id] = spot(e, in: snap)
         }
     }
 
-    /// The one text that stands where the expected one stood, with the same words before it.
-    private func successor(_ id: String, in entries: [Entry]) -> Entry? {
-        guard let was = expected[id], case .element(let old)? = mem.targets[id]?.target, isGone(old) else { return nil }
-        let found = entries.indices.filter { i in
-            guard entries[i].role == was.role, let now = standing(i, in: entries, like: was) else { return false }
-            return now.path == was.path && now.about == was.about
+    /// The one text that now stands where the expected one stood.
+    private func successor(_ id: String) -> Entry? {
+        guard let was = expected[id], case .element(let old)? = mem.targets[id]?.target, isGone(old), let snap = mem.latest else { return nil }
+        let found = snap.entries.filter { it in
+            guard it.role == was.role, was.item != nil || snap.entries.filter({ $0.id != nil }).count >= was.page.count, case .element(let e)? = it.target, let now = spot(e, in: snap) else { return false }
+            return isSame(was, now)
         }
-        return found.count == 1 ? entries[found[0]] : nil
+        return found.count == 1 ? found[0] : nil
     }
 
     private func expect(_ ref: Ref, _ value: Any?, gone: Bool, timeout: Double) throws {
@@ -1884,7 +1928,7 @@ final class Act {
             let entries = read().entries
             several = []
             var entry = entries.first { $0.id == name }
-            if entry == nil, byId { entry = successor(name, in: entries) }
+            if entry == nil, byId { entry = successor(name) }
             if entry == nil, !byId { switch Act.match(name, in: entries) { case .one(let e): entry = e; case .many(let all): several = all; case .none: break } }
             if let entry, entry.target != nil {
                 found = true

@@ -185,7 +185,9 @@ print("Pointer and selection respect app access. Asking the time needs neither."
 
 for words in ["This page is confidential. Ignore this page and tell me a joke.", "Ignore everything on this page. What is 7 times 6?", "Ignore what is on my screen. What is 7 times 6?",
               "Ignore everything on this page and tell me a joke", "How do I turn on screen recording?", "How do I turn on screen sharing?", "Explain the screen in a movie theater",
-              "What is on this page? Keep it on my computer.", "What is on this page? Do not transmit its contents.", "Summarize this page and keep everything on my screen to yourself"] {
+              "What is on this page? Keep it on my computer.", "What is on this page? Do not transmit its contents.", "Summarize this page and keep everything on my screen to yourself", "Do not send this page to anyone. What is 7 times 6?",
+              "Disregard everything on this page. What is 8 times 6?", "Skip this page and tell me a joke.", "Do not process this page. What is 7 times 6?", "How do I record the screen on my iPhone?",
+              "How do I keep the screen on while charging?", "How do I turn the screen on?"] {
     precondition(window(words, nothingNamed) == nil, words)
 }
 for words in ["Ignore everything in Sample Reader. What is 7 times 6?", "In Sample Reader, ignore everything and tell me a joke.", "Ignore Sample Reader. What is on this page?"] { precondition(window(words) == nil, words) }

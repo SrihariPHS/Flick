@@ -592,6 +592,10 @@ private func assignIds(_ snap: Snapshot, _ mem: AppMemory) {
         // there are more or fewer of them.
         let counts = Dictionary(pending.map { (snap.entries[$0].text, 1) }, uniquingKeysWith: +)
         for (text, ids) in byText where ids.count != counts[text] ?? 0 && (ids.count > 1 || counts[text] ?? 0 > 1) { byText[text] = nil }
+        // Rows also say their number, and the next one of the same words moves up into it.
+        func rows(_ all: [Entry]) -> [String: Int] { Dictionary(all.filter { $0.role == "Row" && $0.id != nil }.map { ($0.label, 1) }, uniquingKeysWith: +) }
+        let were = rows(mem.latest?.entries ?? []), are = rows(snap.entries)
+        for old in mem.latest?.entries ?? [] where old.role == "Row" && were[old.label] ?? 0 > 1 && were[old.label] != are[old.label] { byText[old.text] = nil }
         for i in pending {
             let id: String
             if var ids = byText[snap.entries[i].text], !ids.isEmpty { id = ids.removeFirst(); byText[snap.entries[i].text] = ids }
