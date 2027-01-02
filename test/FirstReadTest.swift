@@ -187,7 +187,8 @@ for words in ["This page is confidential. Ignore this page and tell me a joke.",
               "Ignore everything on this page and tell me a joke", "How do I turn on screen recording?", "How do I turn on screen sharing?", "Explain the screen in a movie theater",
               "What is on this page? Keep it on my computer.", "What is on this page? Do not transmit its contents.", "Summarize this page and keep everything on my screen to yourself", "Do not send this page to anyone. What is 7 times 6?",
               "Disregard everything on this page. What is 8 times 6?", "Skip this page and tell me a joke.", "Do not process this page. What is 7 times 6?", "How do I record the screen on my iPhone?",
-              "How do I keep the screen on while charging?", "How do I turn the screen on?", "Do not show this window to anyone. What is 2+2?", "Nobody may see my screen. What is 2+2?", "Without using this page, what is 2+2?", "Ignoring this page, what is 2+2?"] {
+              "How do I keep the screen on while charging?", "How do I turn the screen on?", "Do not show this window to anyone. What is 2+2?", "Nobody may see my screen. What is 2+2?", "Without using this page, what is 2+2?", "Ignoring this page, what is 2+2?", "Don't email this page to anyone. What is 2+2?",
+              "Do not send this web page. What is 2+2?", "Don't let the AI have this whole page. What is 2+2?", "Can I record my screen on Windows?", "What's the easiest way to share my screen in Zoom?"] {
     precondition(window(words, nothingNamed) == nil, words)
 }
 for words in ["Ignore everything in Sample Reader. What is 7 times 6?", "In Sample Reader, ignore everything and tell me a joke.", "Ignore Sample Reader. What is on this page?", "In Sample Reader, without looking, what is 2+2?", "In Sample Reader, no sharing. What is 2+2?"] { precondition(window(words) == nil, words) }

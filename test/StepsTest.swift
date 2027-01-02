@@ -472,15 +472,16 @@ func others() throws {
     check("rows: one of two alike is gone and the other drawn again", !r.go([["set": id + "c1", "value": "90"]]) && three.1.value == "10", r.error)
     for (mode, was, now, presses) in [("plain", "Green tea", "Coffee", 1), ("status around a heading", "Green tea", "Coffee", 1), ("link", "Green tea", "Coffee", 1), ("nested", "Green tea", "Coffee", 1), ("long page", "Green tea", "Coffee", 1),
                                       ("group", "Green tea", "Coffee", 1), ("reuse", "Green tea", "Coffee", 1), ("separate", "Green tea", "Coffee", 1), ("item", "Item 123", "Item 456", 1), ("size", "128 GB", "256 GB", 1),
+                                      ("size", "128", "256", 1), ("number", "#4521", "#9999", 1), ("time", "10:00", "14:00", 1), ("value", "Alice", "Bob", 1), ("degrees", "20.5°", "21°", 2),
                                       ("count", "3", "2", 2), ("quantity", "Qty: 3", "Qty: 2", 2), ("total", "Total $9.00", "Total $6.00", 2), ("status", "upside down", "on its side", 2), ("separate count", "3", "2", 2)] {
         var log = [String]()
-        let name = El(mode == "link" ? "Link" : mode == "status" ? "StaticText" : "Heading", was), all = El("Group", mode == "group" ? was : ""), inner = El("Group")
+        let name = mode == "value" ? El("TextField", "Name", value: was) : El(mode == "link" ? "Link" : mode == "status" ? "StaticText" : "Heading", was), all = El("Group", mode == "group" ? was : ""), inner = El("Group")
         if mode == "long page" { for _ in 0..<300 { all.add(El("StaticText", "x")) } }
         if mode.hasPrefix("status") { all.add(El("Group", "STATUS", [name])) } else if mode != "group" { all.add(name) }
         if mode == "nested" { inner.add(El("StaticText", "Quantity")); all.add(inner) }
         func button() -> El {
             let b = El("Button", "One less")
-            b.press = { log.append(name.label); name.label = now; if mode == "group" { all.label = now }; if mode != "reuse" { b.replace(with: button()) } }
+            b.press = { log.append(name.label); if mode == "value" { name.value = now } else { name.label = now }; if mode == "group" { all.label = now }; if mode != "reuse" { b.replace(with: button()) } }
             return b
         }
         (mode == "nested" ? inner : all).add(button())
@@ -488,6 +489,24 @@ func others() throws {
         r.go(mode.hasPrefix("separate") ? [["click": id], ["click": id]] : [["click": id, "times": 2]])
         check("repeat: \(was) then \(now), \(mode)", log.count == presses, "\(r.error) \(log)")
     }
+    for label in ["×", "Vote up", "Sign up", "Back up", "Reply later", "Next", "Next page"] {
+        var log = 0
+        let name = El("Heading", "Green tea"), b = El("Button", label)
+        b.press = { log += 1; name.label = "Coffee" }
+        let r = Run { $0.add(name); $0.add(b) }
+        r.go([["click": r.id(label), "times": 2]], guarded: false)
+        check("repeat: a button that stays, \(label)", log == (label.hasPrefix("Next") ? 2 : 1), r.error)
+    }
+    var moves = 0
+    let cart = El("List"), saved = El("List")
+    func item() -> El { let b = El("Button", "Move"); let g = El("Group", "", [El("StaticText", "Green tea"), b]); b.press = { moves += 1; g.remove(); (moves % 2 == 1 ? saved : cart).add(item()) }; return g }
+    let l = Run { cart.add(item()); $0.add(cart); $0.add(saved) }
+    l.go([["click": l.id("Move"), "times": 2]])
+    check("repeat: not followed into another list", moves == 1, l.error)
+    let (x, y, z, w) = (row("10"), row("10"), row("10"), row("10"))
+    let q = Run { $0.add(x.0); $0.add(y.0) }, old = q.id("Sam | 10")
+    x.0.remove(); y.0.replace(with: z.0); page.add(w.0); q.act.read()
+    check("rows: two alike, one gone, one new", !q.go([["set": old + "c1", "value": "90"]]) && z.1.value == "10" && w.1.value == "10", q.error)
     for (what, build, asks) in [("Send beside the page", { outer.add(El("Button", "Send")) }, true), ("the browser's own Forward", { outer.add(El("Group", "", ["Back", "Forward", "Reload page"].map { El("Button", $0) })) }, false),
                                 ("Forward among a mail's buttons", { outer.add(El("Group", "", ["Back", "Reply", "Forward", "Reload"].map { El("Button", $0) })) }, true),
                                 ("Forward with help that says it sends", { let f = El("Button", "Forward"); f.help = "Send message to another recipient"; outer.add(El("Group", "", [El("Button", "Back"), f, El("Button", "Reload")])) }, true),
