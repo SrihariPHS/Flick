@@ -16,6 +16,7 @@ pub struct FirstRun {
     page: Option<String>,
     pub device_code: Option<String>,
     note: String,
+    coded: bool,
     /// When the assistant was last started.
     pub opened: f64,
     demo: f64,
@@ -199,6 +200,7 @@ impl App {
         self.first_run.page = Some(url);
         self.first_run.device_code = code;
         self.first_run.note.clear();
+        self.first_run.coded = false;
         self.staged();
     }
 
@@ -208,7 +210,8 @@ impl App {
         self.first_run.asked = false;
         self.first_run.page = None;
         self.first_run.device_code = None;
-        self.first_run.note = "Sign-in didn’t finish. Check your connection and try again.".into();
+        let coded = std::mem::take(&mut self.first_run.coded);
+        self.first_run.note = if coded { "That code didn’t work. Sign in again to get a new one." } else { "Sign-in didn’t finish. Check your connection and try again." }.into();
         self.staged();
     }
 
@@ -217,6 +220,7 @@ impl App {
         let generation = self.generation;
         if let Some(code) = crate::provider_ui::login_code(self.prefs.hwnd) {
             if generation == self.generation && self.stage() == Stage::Waiting {
+                self.first_run.coded = true;
                 self.send(Command::LoginCode(code));
             }
         }

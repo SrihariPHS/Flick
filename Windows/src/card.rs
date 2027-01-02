@@ -37,8 +37,6 @@ pub struct Field<'a> {
     /// `&` comes before the letter that goes to it with Alt.
     pub label: &'a str,
     pub hint: &'a str,
-    /// Shown faintly while it is empty.
-    pub cue: &'a str,
     pub text: &'a str,
     pub secret: bool,
 }
@@ -173,7 +171,6 @@ impl State<'_> {
             if !f.label.is_empty() { make(w!("STATIC"), LABEL + i, f.label, 0); }
             make(w!("EDIT"), FIELD + i, f.text, stop | ES_AUTOHSCROLL as u32 | if f.secret { ES_PASSWORD as u32 } else { 0 });
             SendDlgItemMessageW(h, FIELD + i, EM_SETLIMITTEXT, WPARAM(4096), LPARAM(0));
-            SendDlgItemMessageW(h, FIELD + i, EM_SETCUEBANNER, WPARAM(1), LPARAM(wide(f.cue).as_ptr() as isize));
             if !f.hint.is_empty() { make(w!("STATIC"), HINT + i, f.hint, words); }
         }
         if let Some(t) = c.note { make(w!("STATIC"), NOTE, t, words); }

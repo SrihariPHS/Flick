@@ -20,7 +20,7 @@ struct Form {
 pub fn ask(owner: HWND, url: &str) -> Option<(String, String)> {
     let mut form = Form { url: url.into(), model: String::new(), checking: None };
     let fields = [
-        Field { label: "Server &address", hint: "On your own network, http:// works too, without a key.", cue: "http://localhost:11434/v1", text: url, secret: false },
+        Field { label: "Server &address", hint: "For example http://localhost:11434/v1. On your own network it needs no key.", text: url, secret: false },
         Field { label: "API &key (optional)", secret: true, ..Default::default() },
     ];
     let card = Card { name: "Model server", title: "Use your own AI server", body: "For Ollama, LM Studio or any server that works like them.", fields: &fields, note: Some(SAFE),
@@ -147,7 +147,7 @@ fn finish(old: &str, url: &str, key: &str) -> Result<(), String> {
 
 /// A one-time code goes straight to the waiting login process, never to Settings.
 pub fn login_code(owner: HWND) -> Option<String> {
-    let fields = [Field { cue: "Paste it here", secret: true, ..Default::default() }];
+    let fields = [Field { secret: true, ..Default::default() }];
     let card = Card { name: "Sign in with Claude", title: "Paste your code", body: "Copy the code from Claude’s page in your browser, then paste it here.",
         fields: &fields, yes: "&Continue", no: Some("Cancel"), ..Default::default() };
     let mut code = String::new();
