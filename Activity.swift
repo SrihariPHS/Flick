@@ -23,7 +23,7 @@ final class ActivityPanel:NSPanel {
     static let plus:CGFloat=AddFlick.size+Pill.gap
     /// What the row takes beyond the open pill, on its left.
     private(set) var extra:CGFloat=0
-    private var narrow:DispatchWorkItem?,lined:CGFloat=0
+    private var lined:CGFloat=0
     /// Where you put it, as the top left of the padded card. Growing near an edge borrows room and gives it back.
     var anchor:NSPoint?
     private(set) var card:CGFloat=Pill.row
@@ -72,14 +72,20 @@ final class ActivityPanel:NSPanel {
     func lineUp(_ width:CGFloat){
         let want=max(0,ceil(width)-Pill.width)
         guard want != lined else{return}
-        lined=want;narrow?.cancel()
+        lined=want
         if want>extra {widen(want)}
-        // The room a movement was given is not the row's true size until it is over.
-        if want != extra {
-            let task=DispatchWorkItem{[weak self] in self?.widen(want);self?.keepOnScreen()}
-            narrow=task;DispatchQueue.main.asyncAfter(deadline:.now()+0.8,execute:task)
-        }
         keepOnScreen(animate:isVisible)
+    }
+    /// A stall can outlast any timer while the closing pills still need their room.
+    private var closing=0
+    func fold(_ motion:Animation,_ change:()->Void){
+        closing+=1
+        withAnimation(motion,completionCriteria:.removed,change){
+            self.closing-=1
+            if self.closing==0,self.lined>=0,self.lined<self.extra {
+                self.widen(self.lined);self.keepOnScreen()
+            }
+        }
     }
     /// Before a movement begins. If the window changed size during it, the row would slide along with the window's edge.
     func makeRoom(for waiting:Int){
