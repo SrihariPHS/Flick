@@ -93,8 +93,8 @@ import SwiftUI
     precondition(Agent.consequenceMemory(label:"Confirm and Pay",app:"Safari")! == ("allow|spend|safari",false))
     for label in ["Shut Down","Reset All Settings","Close Without Saving","Place bet","Uninstall","Turn off protection","Drag to a consequential destination"] {precondition(Agent.consequenceMemory(label:label,app:"Safari")==nil)}
     precondition(Agent.consequenceMemory(label:"Send",app:"your Mac")==nil)
-    for words in ["send it","don't forget to send it","reply to Sam","post this on the forum"] {precondition(Agent.sendingAsked(words))}
-    for words in ["draft a reply but don't send","do not under any circumstances send this","don't worry about sending it","open my messages","write an email to Sam"] {precondition(!Agent.sendingAsked(words))}
+    for words in ["Read the draft and send it to Ava","Show the invoice, then send it to Lee","Find the PDF then send it to Sam","Cancel the booking and send Mia the receipt","Stop the timer and send Lee the result","Send Lee the nearest bus stop","Send Pat the read receipt","Send me what you find","Send Rita the show times","send it","don't forget to send it","reply to Sam","post this on the forum"] {precondition(Agent.sendingAsked(words))}
+    for words in ["Find the Send icon","Stop sending it","Cancel the send","Send it, stop","Send this, actually cancel","Show me the send and reply buttons","Don’t reply to Lee","Don’t text Alex","Read the reply","Send it, actually don’t","Show me the Send button","draft a reply but don't send","do not under any circumstances send this","don't worry about sending it","open my messages","write an email to Sam"] {precondition(!Agent.sendingAsked(words))}
     for text in ["send it","send","yes send it","send the message please"] {precondition(Agent.plainSend(text))}
     for text in ["send it to Sam","resend it","don't send it"] {precondition(!Agent.plainSend(text))}
     do {

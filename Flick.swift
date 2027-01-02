@@ -278,6 +278,17 @@ class Agent:ObservableObject {
     }
     /// Did the request ask for something to go out?
     static func sendingAsked(_ words:String)->Bool {
+        // A retraction can follow the verb. A button name isn't an instruction.
+        if matches(words,#"\b(?:(?:don[’']?t|do not)\b(?!\s+(?:forget|hesitate)\b)|never|not yet|no wait|hold off)\b|\b(?:send|submit|publish|post|reply|forward)\s+(?:buttons?|icons?|menus?)\b"#) {return false}
+        if matches(words,#"\b(?:read|show|find|where|locate|stop|cancel)\b"#) {
+            // “Read the reply” is inspection. “Read it and send it” still
+            // has to pass the normal send check below.
+            let direct = #"(?:^|\b(?:and|then)\s+|[,;]\s*)(?:(?:can|could|would) you )?(?:please\s+)?(?:send|submit|publish|post|reply|respond|message|text|e-?mail|tell|ask)\b"#
+            guard matches(words,direct) else{return false}
+            if matches(words,#"\b(?:actually|instead|just|only)\s+(?:read|show|find|locate)\b"#) {return false}
+            // Stop/cancel can govern an earlier, separate operation.
+            if matches(words,#"(?<!bus )(?<!train )(?<!tram )\b(?:stop|cancel)\b(?!\s+(?:the |a |my )?(?:timer|recording|meeting|booking|appointment|reservation|watch|alarm)\b)"#) {return false}
+        }
         if matches(words,#"\b(?:don[’']?t|do not|not|never|without|before|no)\s+(?!forget|hesitate)(?:\w+\s+){0,5}?(?:send|submit|publish|post)(?:ing)?\b"#) {return false}
         if matches(words,#"\b(?:send|submit|publish|post)(?:ing)?\b"#) {return true}
         let asked=matches(words,#"(?<!this )(?<!that )(?<!the )(?<!my )(?<!an )(?<!a )(?<!your )(?<!last )(?<!new )(?<!open )(?<!read )(?<!of )\b(?:message|text|e-?mail|tell|ask)\s+(?!chat|thread|app|from|window|list|box|field|on\b|in\b|is\b|and\b|that\b|it\b)\w|\b(?:reply|respond)\b|\b(?:start|begin|create|make|launch|kick off)\b.{0,30}\b(?:thread|chat|agent)\b|\bprompt\b"#)
@@ -510,7 +521,7 @@ class Agent:ObservableObject {
                             if d["confirm"] as? Bool == true,d["once"]==nil,!self.privateMode,
                                let label=d["actionLabel"] as? String,let app=d["actionApp"] as? String,
                                let memory=Agent.groupMemory(labels:d["actionLabels"] as? [String] ?? [label],app:app),
-                               !(matches(label,#"^(?:yes,? |ok,? |confirm,? )?(?:send|submit|publish|post|reply all|forward)\b"#) && (self.planned || !Agent.sendingAsked(self.authority))) {
+                               !((memory.lasting || matches(label,#"^(?:yes,? |ok,? |confirm,? )?(?:send|submit|publish|post|reply all|forward)\b"#)) && (self.planned || !Agent.sendingAsked(self.authority))) {
                                 if self.remembers(memory.key) || self.taskApprovals.contains(memory.key) {
                                     self.answerAccess(true,manual:false);return
                                 }
