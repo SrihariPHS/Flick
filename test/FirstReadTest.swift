@@ -85,14 +85,23 @@ for words in ["In Sample Reader, turn on captions", "In Sample Reader, what's th
     precondition(window(words) == 123, words)
 }
 precondition(window("make this shorter", nothingNamed) == 123 && window("make this shorter", nothingNamed.merging(["focus": ""]) { $1 }) == nil)
+// Reading is harmless on the Mac, but it also sends what is there to the AI. So only what the words are about, and never against them.
+for words in ["What is 6 + 5?", "what time is it", "will it rain this weekend", "what time is it here", "remind me to call Sam this evening", "tell me a joke that is clean", "turn the music down"] {
+    precondition(window(words, nothingNamed) == nil, words)
+}
+for words in ["what does this mean", "fill these in for me", "what's on my screen", "summarise the page", "delete that one"] { precondition(window(words, nothingNamed) == 123, words) }
+for words in ["Do not read Sample Reader. What is 6 + 5?", "Without looking at Sample Reader, what is this?", "don’t look at my screen, what is this song", "Dont open Sample Reader yet",
+              "ignore Sample Reader, add milk to my list", "no need to check Sample Reader, just save this", "leave Sample Reader alone", "Never use Sample Reader for this", "Sample Reader is private, don't even peek at it"] {
+    precondition(window(words) == nil && window(words, nothingNamed) == nil, words)
+}
 precondition(window("In notes, what is on my list?", notes) == 7)
 precondition(window("Save this, but don't touch notes", notes) == nil, "Named to be left alone, and not in front.")
 let both: [String: Any] = ["applications": ["sample reader": "test.reader", "notes": "test.notes"]]
 precondition(window("In Sample Reader, save my notes", both) == 123, "The one in front, when another is named too.")
 precondition(window("In Sample Reader, save my notes", both.merging(["focus": "Finder"]) { $1 }) == nil)
-for flag in ["private", "review", "context", "askApps", "recovery", "background"] { precondition(window("Turn it on", [flag: true]) == nil, flag) }
+for flag in ["private", "review", "context", "askApps", "recovery", "background"] { precondition(window("In Sample Reader, turn it on", [flag: true]) == nil, flag) }
 for other: [String: Any] in [["direct": false], ["authority": "Different request"], ["image": "image"], ["shown": [1]]] { precondition(window("Turn it on", other) == nil) }
-print("The window goes along with every direct request, whatever its words, for the one app it is about.")
+print("The window goes along with every direct request, for the one app it names or points at, and never when it says not to look.")
 
 // A server returning an old protocol, truncated data, or an oversized view
 // must force an ordinary state call. Never give a cold session stale targets.
@@ -181,4 +190,3 @@ precondition(!target.current(root))
 precondition(!ColdView.Target(pid: getpid(), request: "second", started: 0).current(root))
 precondition(ColdView(String(repeating:"x", count:120)) == nil)
 print("Prepared views expire on a new request, process, permission, correction, or completion.")
-

@@ -1037,7 +1037,7 @@ class Agent {
 
     /// Wait for the relay’s permission check before reading the selection or pointer.
     func pointed(_ q: [String: Any], _ text: String, connect: (String) -> Int32? = connectEngine) -> String? {
-        guard q["askApps"] as? Bool != true, Self.refersToScreen(text),
+        guard q["askApps"] as? Bool != true, !FirstRead.withheld(text), Self.refersToScreen(text),
               let fd = connect(socketPath) else { return nil }
         defer { close(fd) }
         let to = FileHandle(fileDescriptor: fd), from = Lines(fd)

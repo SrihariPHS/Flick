@@ -1,8 +1,8 @@
 import AppKit
 
 /// Reads what the model would ask for first anyway, so that its first turn can answer or act.
-/// How the request is worded does not matter: looking changes nothing, and the act still checks its target.
-/// Nothing is launched, and only the person's own words say which app.
+/// What is read goes to the AI, so the person's own words have to be about that window and not ask to leave it alone.
+/// Nothing is launched, and the act still checks its target.
 enum FirstRead {
     case state(pid_t), file(String)
 
@@ -13,19 +13,25 @@ enum FirstRead {
               (q["authority"] as? String ?? words) == words, (q["image"] as? String ?? "").isEmpty,
               (q["shown"] as? [Any] ?? []).isEmpty,
               !["askApps", "private", "review", "recovery", "context"].contains(where: { q[$0] as? Bool == true }) else { return nil }
-        let withheld = words.range(of: #"(?i)\b(?:don.?t|do not|not|never|without|except|ignore)\b"#, options: .regularExpression) != nil
-
         // One literal file, requested for its contents. No search, glob or directory walk.
-        if !withheld, let match = words.wholeMatch(of: #/(?i)(?:please )?(?:read|summari[sz]e|(?:add up|sum|total|count) [\w ]{1,64} (?:in|from)) (~/(?:Desktop|Documents|Downloads)/(?:[\w-]+/)*[\w-]+\.(?:csv|tsv|txt|md))[.?!]?/#) {
+        if let match = words.wholeMatch(of: #/(?i)(?:please )?(?:read|summari[sz]e|(?:add up|sum|total|count) [\w ]{1,64} (?:in|from)) (~/(?:Desktop|Documents|Downloads)/(?:[\w-]+/)*[\w-]+\.(?:csv|tsv|txt|md))[.?!]?/#) {
             return .file(String(match.1))
         }
-        guard q["background"] as? Bool != true else { return nil }
+        guard q["background"] as? Bool != true, !withheld(words) else { return nil }
         let names = q["applications"] as? [String: String] ?? [:], front = q["focus"] as? String ?? ""
         let inFront = names.first { $0.key.lowercased() == front.lowercased() }
-        if names.isEmpty || inFront != nil { return front.isEmpty ? nil : resolve(front, inFront?.value).map { .state($0) } }
-        // An app behind can be named to be left alone, or next to another one.
-        guard !withheld, Set(names.values).count == 1 else { return nil }
+        if inFront != nil || names.isEmpty && pointsAtWindow(words) { return front.isEmpty ? nil : resolve(front, inFront?.value).map { .state($0) } }
+        guard Set(names.values).count == 1 else { return nil }
         return names.compactMap { resolve($0.key, $0.value) }.first.map { .state($0) }
+    }
+
+    /// They asked not to look, or to leave something alone. Too many words here cost a moment. One too few sends what must not go.
+    static func withheld(_ words: String) -> Bool {
+        words.range(of: #"(?i)\b(?:don.?t|do not|never|not|no|without|avoid|stop)\b[^.;!?]{0,30}\b(?:look|read|see|view|peek|glance|open|touch|us(?:e|ing)|check|access|inspect|scan|screenshot|capture|includ|send(?:ing)? (?:my|the) screen)|\b(?:ignor(?:e|ing)|except|keep out|stay out|hands off|eyes off|leave [^.;!?]{1,40} alone)\b"#, options: .regularExpression) != nil
+    }
+
+    private static func pointsAtWindow(_ words: String) -> Bool {
+        words.range(of: #"(?i)\b(?:this|these|those)\b(?!\s+(?:morning|afternoon|evening|night|week|weekend|month|year|time|day|monday|tuesday|wednesday|thursday|friday|saturday|sunday|summer|autumn|winter|spring)\b)|\bthat one\b|\b(?:my|the|on) screen\b|\b(?:the|current) (?:page|window|tab|form)\b|\b(?:selected|selection|highlighted)\b"#, options: .regularExpression) != nil
     }
 
     private static func runningApp(_ name: String, _ bundle: String?) -> pid_t? {
