@@ -25,6 +25,7 @@ struct Entry {
     var enabled = true
     var value = ""             // as the app gives it, whole
     var focused = false, selected = false
+    var twin = false           // when last seen, something else had this role and name
     var place: CGRect?  // on screen, when asked for: never part of `text`, or a mere read would look like a change
     var line: String { id.map { "\($0) \(text)" } ?? text }
     var isControl: Bool { actionable.contains(role) }
@@ -599,7 +600,14 @@ private func assignIds(_ snap: Snapshot, _ mem: AppMemory) {
             if case .element(let e)? = snap.entries[i].target { mem.idOf[ElementKey(e)] = id }
         }
     }
-    for e in snap.entries { if let id = e.id { mem.targets[id] = e } }
+    // A search or a slow app shows only some of what is there.
+    let whole = !snap.narrowed && !snap.partial && !snap.unanswered
+    let names = Dictionary(snap.entries.filter { $0.id != nil }.map { ($0.role + "\n" + $0.label, 1) }, uniquingKeysWith: +)
+    for i in snap.entries.indices {
+        guard let id = snap.entries[i].id else { continue }
+        snap.entries[i].twin = names[snap.entries[i].role + "\n" + snap.entries[i].label]! > 1 || !whole && mem.targets[id]?.twin ?? true
+        mem.targets[id] = snap.entries[i]
+    }
     mem.latest = snap
 }
 

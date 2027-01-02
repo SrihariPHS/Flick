@@ -96,6 +96,7 @@ extension Act {
     fileprivate func read(_ options: ReadOptions = ReadOptions()) -> Snapshot {
         let snap = Snapshot()
         func show(_ n: El) {
+            if n.role == "Row", !n.label.isEmpty { snap.entries.append(Entry(id: "", text: "Row \(n.label)", role: "Row", label: n.label, target: .element(n.element), cells: n.children.map(\.element))) }
             if !["Group", "WebArea", "Window", "Menu", "Row"].contains(n.role) {
                 var line = "\(n.role) \"\(n.label)\""
                 if toggles.contains(n.role) { line += n.value == "1" ? " on" : n.value == "0" ? " off" : "" }
@@ -358,7 +359,7 @@ func cells() {
     mem.targets["e99"] = Entry(id: "e99", text: "Row", role: "Row", target: .element(field.parent!.parent!.element), cells: [field.parent!.element])
     let ok = r.go([["set": "e99c1", "value": "new"]])
     check("cell: a cell with a field in it takes the field's value", ok && field.value == "new", r.error)
-    for (name, kind, want) in [("fills two", "sheet", ["48", "62.50"]), ("a list of mail gets no keys", "mail", ["", "26.50"]), ("a grid that does nothing gets one key", "deaf", ["", "26.50"])] {
+    for (name, kind, want) in [("fills two", "sheet", ["48", "62.50"]), ("a page that keeps another number", "clamp", ["148", "26.50"]), ("a list of mail gets no keys", "mail", ["", "26.50"]), ("a grid that does nothing gets one key", "deaf", ["", "26.50"])] {
         var values = ["", "26.50"], chosen = -1, editing: String?, keys: [String] = []
         let holder0 = El("Group"); var grid = El("Table")
         func draw() {
@@ -373,15 +374,29 @@ func cells() {
             }
             holder0.add(grid)
         }
-        let r = Run { outer.add(El("Button", "Send")); draw(); $0.add(holder0) }
+        let r = Run { outer.add(El("Group", "", ["Back", "Forward", "Reload page"].map { El("Button", $0) })); draw(); $0.add(holder0) }
         holder = page
         keyboard = { k in
             keys.append(k)
             if kind == "deaf" { return }
-            if k == "return" { values[chosen] = editing ?? values[chosen]; editing = nil; chosen += 1 } else { editing = (editing ?? "") + k }
+            if k == "return" { values[chosen] = kind == "clamp" ? "148" : editing ?? values[chosen]; editing = nil; chosen += 1 } else { editing = (editing ?? "") + k }
             draw()
         }
-        let ok = r.go([["set": r.id("C3, empty"), "value": "48"], ["set": r.id("C4, 26.50"), "value": "62.50"]])
+        let steps = [["set": r.id("C3, empty"), "value": "48"], ["set": r.id("C4, 26.50"), "value": "62.50"]]
+        if kind == "clamp" {
+            let went = r.go([steps[0]])
+            check("grid: \(name) is told", went && values == want && r.act.notes.contains { $0.contains("148") }, "\(r.error) \(r.act.notes)")
+            keyboard = nil; holder = nil
+            continue
+        }
+        let ok = r.go(steps)
+        if kind == "sheet" {
+            let asked = try! steps.map { try Step($0) }
+            check("grid: the final view confirms it", r.act.confirmsSettings(asked, in: r.act.read()))
+            values[0] = "148"; draw()
+            check("grid: and not once the page changed it", !r.act.confirmsSettings(asked, in: r.act.read()))
+            values[0] = "48"
+        }
         keyboard = nil; holder = nil
         check("grid: \(name)", values == want && ok == (kind == "sheet") && keys.count == ["sheet": 9, "mail": 0, "deaf": 1][kind]! && r.held.isEmpty, "\(r.error) \(r.held) \(values) \(keys)")
     }
@@ -408,6 +423,56 @@ func counted() {
     }
 }
 
+// MARK: The same words on something else
+
+func others() throws {
+    func row(_ value: String) -> (El, El) { let f = El("TextField", "", value: value); return (El("Row", "Sam | 10", [El("Cell", "", [f])]), f) }
+    for twin in [true, false] {
+        let (a, first) = row("10"), (b, second) = row("10")
+        var r = Run { $0.add(a); if twin { $0.add(b) } }
+        let id = r.id("Sam | 10")
+        if twin { a.remove() } else { a.replace(with: b) }
+        _ = r.act.read()
+        let ok = r.go([["set": id + "c1", "value": "90"]])
+        check(twin ? "rows: one of two alike is gone, the other is left alone" : "rows: the only one of its words is found again", ok != twin && first.value == "10" && second.value == (twin ? "10" : "90"), r.error)
+        _ = r; r = Run { _ in }
+    }
+    for (what, then, count) in [("another product, in no list", { $0.words = "Coffee"; $0.count = 10 }, 1), ("the same product, in no list", { _ in }, 2), ("another order", { $0.words = "Order 456" }, 1)] as [(String, (Basket) -> Void, Int)] {
+        let b = Basket()
+        b.name = "One less"; b.then = then
+        if what == "another order" { b.words = "Order 123" }
+        let r = Run { b.draw(); $0.add(b.list) }
+        r.go([["click": r.id("One less"), "times": 2]])
+        check("repeat: \(what)", b.presses.count == count, "\(r.error) \(b.presses)")
+    }
+    for (what, words, want) in [("another order", "Order 456", false), ("the same order", "Order 123", true)] {
+        let b = Basket()
+        b.name = "One less"; b.words = "Order 123"
+        b.then = { $0.words = words; $0.count = 2 }
+        let r = Run { b.draw(); $0.add(El("List", "", [b.list])) }
+        let ok = r.go([["click": r.id("One less")], ["expect": r.id("3"), "value": "2", "timeout": 0.2]])
+        check("expect: the number of \(what)", ok == want, r.error)
+    }
+    for (who, want) in [("Bob", false), ("Alice", true)] {
+        let title = El("Heading", "Alice"), box = El("CheckBox", "Notifications", value: "0")
+        box.press = { title.label = who; box.replace(with: El("CheckBox", "Notifications", value: "1")) }
+        let r = Run { $0.add(title); $0.add(box) }
+        check("checkbox: drawn again under \(who)", r.go([["set": r.id("Notifications"), "value": true]]) == want, r.error)
+    }
+    for (what, build, asks) in [("Send beside the page", { outer.add(El("Button", "Send")) }, true), ("the browser's own Forward", { outer.add(El("Group", "", ["Back", "Forward", "Reload page"].map { El("Button", $0) })) }, false),
+                                ("Forward for a message", { outer.add(El("Group", "", ["Reply", "Forward"].map { El("Button", $0) })) }, true)] as [(String, () -> Void, Bool)] {
+        let field = El("TextField", "Message")
+        let r = Run { $0.add(field); build() }
+        Session.current.host = try! Host(["cu": ["data": true, "stop_before": "^(delete|send|pay|forward)"]])
+        holder = field
+        var asked = false
+        do { try r.act.beforeReturn() } catch is NeedsYes { asked = true }
+        holder = nil
+        check("return: \(what)", asked == asks)
+    }
+}
+extension Act { func beforeReturn() throws { try askBeforeKey("return") } }
+
 /// Last, as a stopped run stays stopped.
 func stopped() {
     let b = Basket()
@@ -425,7 +490,7 @@ enum StepsTest {
         try session.use {
             session.begin("run")
             defer { session.end() }
-            popups(); try toggled(); cells(); repeats(); calendar(); counted(); moved(); rows(); stopped()
+            popups(); try toggled(); cells(); repeats(); calendar(); counted(); moved(); rows(); try others(); stopped()
         }
         print("\(checks - failures)/\(checks) step checks passed")
         exit(failures == 0 ? 0 : 1)
