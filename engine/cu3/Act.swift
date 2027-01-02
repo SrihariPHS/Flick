@@ -453,7 +453,8 @@ final class Act {
     }
 
     private func rowWords(_ e: AXUIElement?) -> String? {
-        guard let e, let row = row(of: e) else { return nil }
+        guard let e else { return nil }
+        guard let row = row(of: e) else { return cardWords(e) }
         var words: [String] = [], left = 80
         func add(_ n: AXUIElement, _ depth: Int) {
             guard left > 0 else { return }
@@ -463,6 +464,21 @@ final class Act {
         }
         add(row, 4)
         return words.joined(separator: "\n")
+    }
+
+    /// Many lists are plain blocks: a name, then the same button again. What stands between two of those belongs to the
+    /// second. The first has no button before it, so it gets as many texts as the others have, and a clock above is left out.
+    private func cardWords(_ e: AXUIElement) -> String? {
+        let kept = mem.latest, fresh = session.host?.ran == 0 && mem.heldRow != nil
+        let entries = (kept == nil || stale || fresh || kept!.narrowed ? read() : kept!).entries
+        func isIt(_ x: Entry) -> Bool { if case .element(let y)? = x.target { return same(e, y) }; return false }
+        guard let at = entries.firstIndex(where: isIt) else { return nil }
+        let twins = entries.indices.filter { entries[$0].role == entries[at].role && entries[$0].label == entries[at].label }
+        guard twins.count > 1 else { return nil }
+        let texts = { (r: Range<Int>) in entries[r].filter { $0.id != nil && ["Text", "Heading", "Link"].contains($0.role) }.map(\.label) }
+        if let last = twins.last(where: { $0 < at }) { return texts(last + 1..<at).joined(separator: "\n") }
+        let each = zip(twins, twins.dropFirst()).map { texts($0 + 1..<$1).count }.min() ?? 0
+        return texts(0..<at).suffix(each).joined(separator: "\n")
     }
 
     /// What is on screen, or nothing is pressed: a button that was not read cannot be asked about.
