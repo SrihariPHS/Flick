@@ -543,14 +543,16 @@ func swapped() throws {
     first.replace(with: El("StaticText", "#9999")); limit.replace(with: El("TextField", "Limit", value: "90"))
     second.replace(with: El("StaticText", "#4521")); other.replace(with: El("TextField", "Limit", value: "10"))
     check("field: another order has that value", !r.act.confirmsSettings(try steps.map { try Step($0) }, in: r.act.read()))
-    for other in ["record/1", "record/2"] {
+    for (other, outer) in [("record/1", ""), ("record/2", ""), ("record/1", "https://a.test/"), ("record/2", "https://a.test/")] {
         let limit = El("TextField", "Limit", value: "10")
-        let r = Run { $0.address = URL(string: "https://a.test/record/1"); $0.add(limit) }
+        let form = El("WebArea", "", [limit])
+        form.address = URL(string: "https://a.test/record/1")
+        let r = Run { $0.address = URL(string: outer); $0.add(form) }
         let steps: [[String: Any]] = [["set": r.id("Limit"), "value": "90"]]
         r.go(steps)
         let now = El("WebArea", "", [El("TextField", "Limit", value: "90")])
-        now.address = URL(string: "https://a.test/" + other); page.replace(with: now)
-        check("field: drawn again on \(other)", r.act.confirmsSettings(try steps.map { try Step($0) }, in: r.act.read()) == (other == "record/1"), r.error)
+        now.address = URL(string: "https://a.test/" + other); form.replace(with: now)
+        check("field: drawn again on \(other)\(outer.isEmpty ? "" : ", within a page")", r.act.confirmsSettings(try steps.map { try Step($0) }, in: r.act.read()) == (other == "record/1"), r.error)
     }
     let field = El("TextField", "Recipient")
     let mail = Run { $0.add(field); outer.add(El("Toolbar", "Message", [El("Button","Back"), El("MenuButton","Reply"), El("Button","Forward"), El("Button","Reload"), El("Button","Archive")])) }
