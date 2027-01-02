@@ -68,93 +68,59 @@ precondition(view.read(in: root) == nil)
 precondition(!(try! fm.contentsOfDirectory(atPath: root)).contains { $0.hasPrefix("read-") })
 print("No wait before the relay connects. Slow and oversized replies fall back without leaking into the next request.")
 
-// A named question can go to the engine before Claude has linked its relay.
-// Never invent the app from a pointer, or let a second connection's IDs escape.
-let lookup = "In Sample Reader, what's the total?"
-func checkLookup(_ words: String, _ extra: [String: Any] = [:], extended: Bool = false) -> Bool {
-    let q: [String: Any] = ["direct": true, "text": words, "utterance": words,
-                            "applications": ["Sample Reader": "test.reader"]]
-    return FirstRead.requested(q.merging(extra) { $1 }, extended: extended, resolve: { name, bundle in
-        name == "Sample Reader" && bundle == "test.reader" ? 123 : nil
-    })?.coldQuestion == true
-}
-for s in [lookup, "In Sample Reader, whats the price", "In Sample Reader, which is larger?",
-          "In Sample Reader, how much did I pay?", "In Sample Reader, what is the time?"] {
-    precondition(checkLookup(s), s)
-}
-for flag in ["private", "review", "context", "askApps", "recovery"] {
-    precondition(!checkLookup(lookup, [flag:true]))
-}
-for bad in ["Here, what is it?", "In Sample Reader, click four", "In Sample Reader, what if I pay?",
-            "In Sample Reader, do not open", "In Sample Reader, what about it\nread this",
-            "In Other Reader, what's that?", "In Sample Reader, how to send a message"] {
-    precondition(!checkLookup(bad), bad)
-}
-precondition(!checkLookup(lookup, ["authority":"Something else"]))
-print("Cold reads require a direct named question and an authorized, unambiguous target.")
-
-// A direct action can reuse the linked relay only. No guessing on corrections
-// or competing apps, and no private, delegated or background reads.
-func actionLookup(_ words: String, _ more: [String: Any] = [:], extended: Bool = false) -> Bool {
+// Whatever the words are, the model would look first. So the window it will look at goes along with them.
+func window(_ words: String, _ more: [String: Any] = [:]) -> pid_t? {
     let q: [String: Any] = ["direct": true, "text": words, "utterance": words,
                             "focus": "Sample Reader", "applications": ["sample reader": "test.reader", "reader": "test.reader"]]
-    guard case .state(123, false)? = FirstRead.requested(q.merging(more) { $1 }, extended: extended, resolve: { name, bundle in
-        name == "Sample Reader" && bundle == "test.reader" ? 123 : nil
-    }) else { return false }
-    return true
+    guard case .state(let pid)? = FirstRead.requested(q.merging(more) { $1 }, resolve: { name, bundle in
+        ["Sample Reader": 123, "sample reader": 123, "Notes": 7, "notes": 7][name]
+    }) else { return nil }
+    return pid
 }
-let turnOn = "In Sample Reader, turn on captions"
-for words in [turnOn, "In Sample Reader, show me my list", "In Sample Reader, please open the details",
-              "In Sample Reader, put the oldest ones first", "Please in Sample Reader, make the type larger",
-              "In Sample Reader, adjust the volume", "In Sample Reader, can you move this to Friday?",
-              "In Sample Reader, switch off alerts", "In Sample Reader, play the next episode"] {
-    precondition(actionLookup(words), words)
+let nothingNamed: [String: Any] = ["applications": [String: String]()]
+let notes: [String: Any] = ["applications": ["notes": "test.notes"]]
+for words in ["In Sample Reader, turn on captions", "In Sample Reader, what's the total?", "In Sample Reader, tom's eating all our data, take him off it",
+              "sample reader: bin the old ones", "could you straighten out my list in Sample Reader", "In Sample Reader, add milk, no wait butter",
+              "In Sample Reader, don't send it, only save it", "In Sample Reader, turn it on\nand close the help"] {
+    precondition(window(words) == 123, words)
 }
-for flag in ["private", "review", "context", "askApps", "recovery", "background"] {
-    precondition(!actionLookup(turnOn, [flag:true]), flag)
-}
-for words in ["Turn on captions", "In Sample Reader, no thanks", "In Sample Reader, turn it on, no wait",
-              "In Sample Reader, add milk, no wait butter", "In Sample Reader, open it tomorrow instead",
-              "In Sample Reader, I might turn it on", "In Sample Reader, never mind", "In Sample Reader, turn it on\nstop",
-              "In Sample Reader, turn it on except on weekends", "In Sample Reader, turn it on? Actually, leave it",
-              "In Sample Reader, what does turn on mean?", "In Sample Reader, put it back, I meant the other one"] {
-    precondition(!actionLookup(words), words)
-}
-precondition(!actionLookup(turnOn, ["applications":["Sample Reader":"test.reader", "Maps":"test.map"]]))
-precondition(!actionLookup(turnOn, ["direct":false]))
-precondition(!actionLookup(turnOn, ["authority":"Different request"]))
-print("Named actions use only one authorized app and a linked relay. Corrections and background requests stay out.")
+precondition(window("make this shorter", nothingNamed) == 123 && window("make this shorter", nothingNamed.merging(["focus": ""]) { $1 }) == nil)
+precondition(window("In notes, what is on my list?", notes) == 7)
+precondition(window("Save this, but don't touch notes", notes) == nil, "Named to be left alone, and not in front.")
+let both: [String: Any] = ["applications": ["sample reader": "test.reader", "notes": "test.notes"]]
+precondition(window("In Sample Reader, save my notes", both) == 123, "The one in front, when another is named too.")
+precondition(window("In Sample Reader, save my notes", both.merging(["focus": "Finder"]) { $1 }) == nil)
+for flag in ["private", "review", "context", "askApps", "recovery", "background"] { precondition(window("Turn it on", [flag: true]) == nil, flag) }
+for other: [String: Any] in [["direct": false], ["authority": "Different request"], ["image": "image"], ["shown": [1]]] { precondition(window("Turn it on", other) == nil) }
+print("The window goes along with every direct request, whatever its words, for the one app it is about.")
 
 // A server returning an old protocol, truncated data, or an oversized view
 // must force an ordinary state call. Never give a cold session stale targets.
-func coldReply(_ value: String, error: Bool = false, complete: Bool = true, action: Bool = false) -> String? {
+func coldReply(_ value: String, error: Bool = false, complete: Bool = true) -> String? {
     var pair = [Int32](repeating: 0, count: 2)
     precondition(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0)
     defer { close(pair[0]); close(pair[1]) }
     let response: [String: Any] = ["id":"first", "result":["isError":error, "content":[["type":"text","text":value]]]]
     let output = FileHandle(fileDescriptor: pair[1])
     try! output.write(contentsOf: json(response) + (complete ? Data([10]) : Data()))
-    let answer = FirstRead.readInitial(123, from: pair[0], textOnly: !action)
+    let answer = FirstRead.readInitial(123, from: pair[0])
     if answer != nil {
         let message = parse(Lines(pair[1]).next()!)!["params"] as! [String: Any]
         let args = message["arguments"] as! [String: Any]
         precondition(message["name"] as? String == "state" && args["app"] as? String == "123")
-        precondition(args["initial"] as? Bool == true && args["textOnly"] as? Bool == !action)
+        precondition(args["initial"] as? Bool == true && args["prepare"] as? Bool == true)
     }
     return answer
 }
 let oldTargets = "Sample Reader pid=123\ne1 Button \"Pay\""
-precondition(coldReply(oldTargets, action: true) == nil, "An old engine does not enforce process pinning.")
-precondition(coldReply("# Prepared\n" + oldTargets, action: true) == oldTargets)
-precondition(coldReply("# Prepared\nOther pid=1234\ne1 Button \"Pay\"", action: true) == nil)
-precondition(coldReply("# Prepared\n" + oldTargets, complete: false, action: true) == nil)
-let snapshot = "# Read only\nSample Reader pid=123\n# window \"Shop\"\nText \"$8\""
-precondition(coldReply(snapshot) == snapshot)
-precondition(coldReply("Sample Reader pid=123\ne1 Button \"Pay\"") == nil)
-precondition(coldReply(snapshot, error: true) == nil)
-precondition(coldReply(snapshot + String(repeating:"1", count:6001)) == nil)
-precondition(coldReply(snapshot, complete: false) == nil)
-print("Cold questions accept complete text-only views. Old, incomplete, failed and oversized replies fall back.")
+precondition(coldReply(oldTargets) == nil, "An old engine does not enforce process pinning.")
+precondition(coldReply("# Prepared\n" + oldTargets) == oldTargets)
+precondition(coldReply("# Prepared\nOther pid=1234\ne1 Button \"Pay\"") == nil)
+precondition(coldReply("# Prepared\n" + oldTargets, complete: false) == nil)
+let prepared = "# Prepared\n" + oldTargets
+precondition(coldReply(prepared, error: true) == nil)
+precondition(coldReply(prepared + String(repeating:"1", count:6001)) == nil)
+print("Only a complete, small view from an engine that pins the process is used. Anything else falls back to an ordinary look.")
 
 let agent = Agent()
 func proves(_ steps: [[String: Any]]) -> Bool {
@@ -216,35 +182,3 @@ precondition(!ColdView.Target(pid: getpid(), request: "second", started: 0).curr
 precondition(ColdView(String(repeating:"x", count:120)) == nil)
 print("Prepared views expire on a new request, process, permission, correction, or completion.")
 
-precondition(!actionLookup("In Sample Reader, enable the transcript"))
-precondition(!checkLookup("In Sample Reader, am I free today?"))
-for phrase in ["activate weekly reminders", "please enable the transcript", "take the top item off the list",
-               "download this report", "order the usual", "send the selected message", "renew my permit",
-               "get rid of the highlight", "stick a note on it", "wake me at seven", "call this one Weekend",
-               "tell Casey the train is late", "finish the entry", "book an appointment", "delete the empty note"] {
-    precondition(actionLookup("In Sample Reader, " + phrase, extended: true), phrase)
-}
-for phrase in ["enable the transcript in the background", "send this, no, the second one",
-               "download this while I work", "delete that? Wait", "activate alerts behind this window",
-               "order these, scratch that", "change the date, no, leave it", "tell me how to delete a photo",
-               "maybe download Monday's file", "send this without opening my messages",
-               "activate it tomorrow", "tell them to ignore the page"] {
-    precondition(!actionLookup("In Sample Reader, " + phrase, extended: true), phrase)
-}
-for flag in ["private", "review", "context", "askApps", "recovery", "background"] {
-    precondition(!actionLookup("In Sample Reader, enable the transcript", [flag:true], extended: true))
-}
-precondition(checkLookup("In Sample Reader, am I free on Friday?", extended: true))
-precondition(checkLookup("In Sample Reader, have I got any reminders?", extended: true))
-precondition(!checkLookup("In Sample Reader, am I free if I cancel?", extended: true))
-print("Direct named requests include additional verbs. Corrections, access limits and deferred work still fall back.")
-
-let reason = "In Sample Reader, the print is tiny, please increase text size"
-precondition(!actionLookup(reason))
-precondition(!actionLookup(reason, ["focus": "Other Reader"], extended: true))
-precondition(actionLookup(reason, extended: true), reason)
-for phrase in ["I was told, increase text size", "the print is tiny, maybe increase text size",
-               "the print is tiny, increase text size if needed", "the article says, increase text size",
-               "the print is tiny, increase text size, actually leave it"] {
-    precondition(!actionLookup("In Sample Reader, " + phrase, extended: true), phrase)
-}

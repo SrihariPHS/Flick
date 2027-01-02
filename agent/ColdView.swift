@@ -1,6 +1,6 @@
 import AppKit
 
-/// Experiment for the first typed Claude request. A control belongs to the
+/// The window read for the first typed request, before Claude has started its relay. A control belongs to the
 /// connection that read it. Move that connection once, never a table of IDs.
 final class ColdView {
     private let listener: Int32
@@ -52,15 +52,14 @@ final class ColdView {
         listener = fd
     }
 
-    func prepare(_ read: FirstRead, words: String, request: String, engine: String) -> String? {
-        guard case .state(let pid, false) = read,
-              words.range(of: #"(?i)\b(?:no|background|behind|focus|front|wait|stop|pause|forget|correction|scratch|cancel)\b"#, options: .regularExpression) == nil else { return nil }
+    func prepare(_ read: FirstRead, request: String, engine: String) -> String? {
+        guard case .state(let pid) = read else { return nil }
         return lock.withLock {
             guard !claimed, pending == nil, let start = Target.start(pid) else { return nil }
             let target = Target(pid: pid, request: request, started: start)
             guard target.current(dir), let fd = connectEngine(engine) else { return nil }
             guard fcntl(fd, F_SETFD, FD_CLOEXEC) == 0,
-                  let view = FirstRead.readInitial(pid, from: fd, textOnly: false),
+                  let view = FirstRead.readInitial(pid, from: fd),
                   target.current(dir) else { close(fd); return nil }
             pending = (fd, target)
             DispatchQueue.global().asyncAfter(deadline: .now() + 10) { [self] in

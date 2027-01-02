@@ -42,12 +42,6 @@ func state(_ args: [String: Any]) throws -> Reply {
             mem.window = window
             return Reply(text: "")
         }
-        // A first question may arrive before the long-lived connection exists.
-        // Never send element IDs from this one-off session to another session.
-        if args["textOnly"] as? Bool == true {
-            let text = snap.entries.map(\.text).joined(separator: "\n")
-            return Reply(text: "# Read only\n\(app.localizedName ?? "?") pid=\(pid)\n" + text)
-        }
         mem.initial = snap
         notePresence(pid)
         return Reply(text: args["prepare"] as? Bool == true ? "# Prepared\n" + result : result)
