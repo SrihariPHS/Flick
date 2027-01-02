@@ -35,7 +35,7 @@ enum FirstRead {
     private static func directed(_ words: String, at apps: [String]) -> Bool {
         let said = unquoted(words), app = apps.map(NSRegularExpression.escapedPattern).joined(separator: "|")
         return found(#"(?i)(?:^|[.!?;\n])\s*(?:(?:please|hey|ok|okay|so|now|and|then)[, ]+)?(?:(?:over )?(?:in|on|from|at|with|using) (?:the |my )?(?:"# + app + #")\b|(?:"# + app + #")\s*[:,])"#, said)
-            || found(#"(?i)\b(?:in|on|from|inside|within) (?:the |my )?(?:"# + app + #")\b"#, said) && !found(#"(?i)\b(?:not|no|nothing|never|none|nobody|without|cannot|\w+n.t|dont|cant)\b"#, said)
+            || found(#"(?i)\b(?:in|on|from|inside|within) (?:the |my )?(?:"# + app + #")\b|\b(?:does|is) (?:the |my )?(?:"# + app + #") (?:say|show|have|showing)\b"#, said) && !found(#"(?i)\b(?:not|no|nothing|never|none|nobody|without|cannot|\w+n.t|dont|cant)\b"#, said)
     }
 
     private static func pointsAtWindow(_ words: String) -> Bool { found(#"(?i)\b(?:(?:this|current)(?: whole| entire| web)? (?:page|window|tab|form|screen|app|website|site)|(?:the|my)(?: current| whole| entire| web)? (?:page|window|tab|form|screen))(?:\s*(?:$|[.,;:!?)\n])|\s+(?:is|are|says?|and|to|for|in|on|as|with|that|i|please|from|about|does|do|did|has|shows?|looks?|into|down|up|so|then|by|at|or|right|here|now|larger|bigger|smaller)\b)|\bon ?screen\b"#, unquoted(words)) }
