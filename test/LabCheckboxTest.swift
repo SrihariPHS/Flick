@@ -36,7 +36,7 @@ extension Act {
         }
         let same = [("new", "new"), ("", ""), ("new ", "new"), ("1000", "1,000"), ("1000", "€1 000"), ("••••", "••••"), ("a\nb", "a\nb")]
         for (sent, shown) in same { precondition(holds(sent, shown), "\(sent) then \(shown)") }
-        let changed = [("new", "old"), ("new", ""), ("", "old"), ("new", "newest"), ("1", "10"), ("1.5", "15"), ("-5", "5"), ("bob", "Bob"), ("a b", "ab"), ("••••", "•••"), ("v1,2", "v12")]
+        let changed = [("new", "old"), ("new", ""), ("", "old"), ("new", "newest"), ("1", "10"), ("1.5", "15"), ("1,5", "15"), ("12,50", "1250"), ("1 2", "12"), ("-5", "5"), ("bob", "Bob"), ("a b", "ab"), ("••••", "•••"), ("v1,2", "v12")]
         for (sent, shown) in changed { precondition(!holds(sent, shown), "\(sent) then \(shown)") }
         precondition(!holds("new", "new", role: "PopUpButton"))
         print("\(8 + same.count + changed.count) checks passed for final setting evidence.")

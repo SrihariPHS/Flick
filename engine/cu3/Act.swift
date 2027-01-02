@@ -1000,7 +1000,9 @@ final class Act {
     /// because 1.5 and 15, or bob and Bob, can also be the old text coming back.
     private func tidied(_ s: String) -> String {
         let s = s.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard s.contains(where: \.isNumber), !s.contains(where: \.isLetter) else { return s }
+        // A comma may be a decimal separator. Only strip groups of three
+        // digits and currency at the edges of an otherwise numeric field.
+        guard s.range(of: #"^\p{Sc}?\h*[+-]?(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+|[0-9]{1,3}(?:\h[0-9]{3})+)(?:\.[0-9]+)?\h*\p{Sc}?$"#, options: .regularExpression) != nil else { return s }
         return s.filter { !$0.isWhitespace && $0 != "," && !$0.isCurrencySymbol }
     }
 
