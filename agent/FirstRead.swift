@@ -92,7 +92,8 @@ enum FirstRead {
     }
 
     static func readInitial(_ pid: pid_t, from fd: Int32, textOnly: Bool) -> String? {
-        let args: [String: Any] = ["app": "\(pid)", "initial": true, "textOnly": textOnly]
+        var args: [String: Any] = ["app": "\(pid)", "initial": true, "textOnly": textOnly]
+        if !textOnly { args["prepare"] = true }
         put(["jsonrpc": "2.0", "id": "first", "method": "tools/call",
              "params": ["name": "state", "arguments": args]], to: FileHandle(fileDescriptor: fd))
         let deadline = ProcessInfo.processInfo.systemUptime + 0.16
@@ -108,10 +109,17 @@ enum FirstRead {
             guard let reply = parse(String(decoding: bytes, as: UTF8.self)), reply["id"] as? String == "first",
                   let result = reply["result"] as? [String: Any], result["isError"] as? Bool == false,
                   let content = result["content"] as? [[String: Any]], let text = content.first?["text"] as? String,
-                  text.utf8.count <= 6000,
-                  textOnly ? text.hasPrefix("# Read only\n") :
-                      text.split(separator: "\n").first?.hasSuffix(" pid=\(pid)") == true else { return nil }
-            return text
+                  !text.isEmpty else { return nil }
+            if textOnly {
+                return text.hasPrefix("# Read only\n") && text.utf8.count <= 6000 ? text : nil
+            }
+            // A previous engine accepts unknown arguments. Require explicit
+            // support for the pinned act path before supplying its targets.
+            let prefix = "# Prepared\n"
+            guard text.hasPrefix(prefix) else { return nil }
+            let view = text.dropFirst(prefix.count)
+            guard view.utf8.count <= 6000, view.prefix(while: { $0 != "\n" }).hasSuffix(" pid=\(pid)") else { return nil }
+            return String(view)
         }
         return nil
     }

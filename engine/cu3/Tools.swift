@@ -50,7 +50,7 @@ func state(_ args: [String: Any]) throws -> Reply {
         }
         mem.initial = snap
         notePresence(pid)
-        return Reply(text: result)
+        return Reply(text: args["prepare"] as? Bool == true ? "# Prepared\n" + result : result)
     }
     var snap = snapshot(pid, options)
     _ = watch(pid)

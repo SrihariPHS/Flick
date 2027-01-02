@@ -127,22 +127,27 @@ print("Named actions use only one authorized app and a linked relay. Corrections
 
 // A server returning an old protocol, truncated data, or an oversized view
 // must force an ordinary state call. Never give a cold session stale targets.
-func coldReply(_ value: String, error: Bool = false, complete: Bool = true) -> String? {
+func coldReply(_ value: String, error: Bool = false, complete: Bool = true, action: Bool = false) -> String? {
     var pair = [Int32](repeating: 0, count: 2)
     precondition(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0)
     defer { close(pair[0]); close(pair[1]) }
     let response: [String: Any] = ["id":"first", "result":["isError":error, "content":[["type":"text","text":value]]]]
     let output = FileHandle(fileDescriptor: pair[1])
     try! output.write(contentsOf: json(response) + (complete ? Data([10]) : Data()))
-    let answer = FirstRead.readQuestion(123, from: pair[0])
+    let answer = FirstRead.readInitial(123, from: pair[0], textOnly: !action)
     if answer != nil {
         let message = parse(Lines(pair[1]).next()!)!["params"] as! [String: Any]
         let args = message["arguments"] as! [String: Any]
         precondition(message["name"] as? String == "state" && args["app"] as? String == "123")
-        precondition(args["initial"] as? Bool == true && args["textOnly"] as? Bool == true)
+        precondition(args["initial"] as? Bool == true && args["textOnly"] as? Bool == !action)
     }
     return answer
 }
+let oldTargets = "Sample Reader pid=123\ne1 Button \"Pay\""
+precondition(coldReply(oldTargets, action: true) == nil, "An old engine does not enforce process pinning.")
+precondition(coldReply("# Prepared\n" + oldTargets, action: true) == oldTargets)
+precondition(coldReply("# Prepared\nOther pid=1234\ne1 Button \"Pay\"", action: true) == nil)
+precondition(coldReply("# Prepared\n" + oldTargets, complete: false, action: true) == nil)
 let snapshot = "# Read only\nSample Reader pid=123\n# window \"Shop\"\nText \"$8\""
 precondition(coldReply(snapshot) == snapshot)
 precondition(coldReply("Sample Reader pid=123\ne1 Button \"Pay\"") == nil)

@@ -107,9 +107,19 @@ final class ColdView {
                 claimed = true
                 guard let pending else { _ = write(client, "-", 1); return }
                 self.pending = nil
-                defer { close(pending.fd) } // Stop depends on the relay being the sole owner.
-                guard pending.target.current(dir), let bytes = try? JSONEncoder().encode(pending.target) else { return }
-                _ = Self.transfer(client, sending: pending.fd, data: bytes)
+                guard pending.target.current(dir), let bytes = try? JSONEncoder().encode(pending.target) else {
+                    close(pending.fd)
+                    return
+                }
+                // A successful sendmsg only queues a descriptor. Keep it
+                // alive until receipt, then close before the relay uses it.
+                let sent = Self.transfer(client, sending: pending.fd, data: bytes) != nil
+                let received = sent && Self.confirm(client, byte: 1)
+                close(pending.fd)
+                if received && pending.target.current(dir) {
+                    var released: UInt8 = 2
+                    _ = write(client, &released, 1)
+                }
             }
         }
     }
@@ -126,11 +136,19 @@ final class ColdView {
             guard bytes == Data("-".utf8), let fresh = connectEngine(engine) else { return nil }
             return (fresh, nil)
         }
+        var received: UInt8 = 1
         guard fcntl(fd, F_SETFD, FD_CLOEXEC) == 0,
-              let target = try? JSONDecoder().decode(Target.self, from: bytes), target.current(dir) else {
+              let target = try? JSONDecoder().decode(Target.self, from: bytes), target.current(dir),
+              write(socket, &received, 1) == 1, confirm(socket, byte: 2) else {
             close(fd); return nil
         }
         return (fd, target)
+    }
+
+    private static func confirm(_ socket: Int32, byte: UInt8) -> Bool {
+        var watch = pollfd(fd: socket, events: Int16(POLLIN), revents: 0)
+        var reply: UInt8 = 0
+        return poll(&watch, 1, 500) > 0 && recv(socket, &reply, 1, MSG_DONTWAIT) == 1 && reply == byte
     }
 
     // Darwin aligns cmsghdr fields to four bytes. One SCM_RIGHTS payload.
@@ -155,7 +173,8 @@ final class ColdView {
                 return fd == nil ? recvmsg(socket, &message, 0) : sendmsg(socket, &message, 0)
             }
         }
-        guard n > 0, fd == nil, message.msg_flags & MSG_CTRUNC == 0 else { return nil }
+        if let fd { return n == data.count ? (fd, data) : nil }
+        guard n > 0, message.msg_flags & MSG_CTRUNC == 0 else { return nil }
         if message.msg_controllen == 0 { return (-1, bytes.prefix(n)) }
         guard message.msg_controllen == size, c.pointee.cmsg_len == size,
               c.pointee.cmsg_level == SOL_SOCKET, c.pointee.cmsg_type == SCM_RIGHTS else { return nil }
