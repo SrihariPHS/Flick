@@ -202,6 +202,7 @@ private func act(_ app: NSRunningApplication, _ steps: [Step], _ args: [String: 
     }
     mem.asked = asked ?? mem.asked
     let before = memory(first).latest.flatMap { $0.narrowed ? nil : $0 } ?? snapshot(first)
+    let opening = mem.initial
     let run = Act(app, before: before)
     run.behind = args["quiet"] as? Bool ?? false
     run.asked = args["asked"] as? Double
@@ -214,7 +215,15 @@ private func act(_ app: NSRunningApplication, _ steps: [Step], _ args: [String: 
         defer { if tracing { fputs("\(Int((CACurrentMediaTime() - began) * 1000)) ms  \(describe(step, memory(run.app.processIdentifier)))\n", stderr) } }
         do { try run.run(step); done.append(describe(step, memory(run.app.processIdentifier))); host?.ran = done.count } catch {
             if let changed = error as? ViewChanged, done.isEmpty { fresh = changed.now }
-            if let stop = error as? NeedsYes { host?.held = (i + 1, stop.label) }
+            if let stop = error as? NeedsYes {
+                host?.held = (i + 1, stop.label)
+                // enter() checked and consumed the opening view, but this
+                // first press is still pending. The recipient can change
+                // while the card is open, even outside a table row.
+                if i == 0, host?.clicksDone == 0, let opening {
+                    mem.initial = opening
+                }
+            }
             let left = steps.count - i - 1
             failure = "step \(i + 1) (\(describe(step, memory(run.app.processIdentifier)))) failed: \(error)" + (left > 0 ? "\n\(left) later step\(left == 1 ? "" : "s") not run" : "") + "\n"
             break
