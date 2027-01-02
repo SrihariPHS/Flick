@@ -191,3 +191,22 @@ precondition(checkingPoint("Read the selection", ask: true) == nil)
 precondition(checkingPoint("What time is it?", ask: false) == nil)
 precondition(checkingPoint("What time is it on this clock?", ask: false) != nil)
 print("Pointer and selection respect app access. Asking the time needs neither.")
+
+// Cold action views are tied to one process and request. Check invalidation
+// with a real process identity, without reading a live window.
+let target = ColdView.Target(pid: getpid(), request: "first", started: ColdView.Target.start(getpid())!)
+func changeRequest(_ id: String) {
+    try! json(["request": id]).write(to: URL(fileURLWithPath: root + "/request"), options: .atomic)
+}
+changeRequest("first")
+precondition(target.current(root))
+for flag in ["added", "over", "askapps", "look", "behind"] {
+    fm.createFile(atPath: root + "/" + flag, contents: nil)
+    precondition(!target.current(root))
+    try! fm.removeItem(atPath: root + "/" + flag)
+}
+changeRequest("second")
+precondition(!target.current(root))
+precondition(!ColdView.Target(pid: getpid(), request: "second", started: 0).current(root))
+precondition(ColdView(String(repeating:"x", count:120)) == nil)
+print("Prepared views expire on a new request, process, permission, correction, or completion.")

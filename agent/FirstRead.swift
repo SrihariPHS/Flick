@@ -78,7 +78,11 @@ enum FirstRead {
     /// A cold question can be answered while Claude starts. This temporary connection
     /// must never supply action targets. Use the same completeness checks as a warm read.
     static func readQuestion(_ pid: pid_t, from fd: Int32) -> String? {
-        let args: [String: Any] = ["app": "\(pid)", "initial": true, "textOnly": true]
+        readInitial(pid, from: fd, textOnly: true)
+    }
+
+    static func readInitial(_ pid: pid_t, from fd: Int32, textOnly: Bool) -> String? {
+        let args: [String: Any] = ["app": "\(pid)", "initial": true, "textOnly": textOnly]
         put(["jsonrpc": "2.0", "id": "first", "method": "tools/call",
              "params": ["name": "state", "arguments": args]], to: FileHandle(fileDescriptor: fd))
         let deadline = ProcessInfo.processInfo.systemUptime + 0.16
@@ -94,7 +98,9 @@ enum FirstRead {
             guard let reply = parse(String(decoding: bytes, as: UTF8.self)), reply["id"] as? String == "first",
                   let result = reply["result"] as? [String: Any], result["isError"] as? Bool == false,
                   let content = result["content"] as? [[String: Any]], let text = content.first?["text"] as? String,
-                  text.hasPrefix("# Read only\n"), text.utf8.count <= 6000 else { return nil }
+                  text.utf8.count <= 6000,
+                  textOnly ? text.hasPrefix("# Read only\n") :
+                      text.split(separator: "\n").first?.hasSuffix(" pid=\(pid)") == true else { return nil }
             return text
         }
         return nil

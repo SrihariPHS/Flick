@@ -15,6 +15,7 @@ final class Host {
     var held: (step: Int, label: String)?   // where an act stopped for a yes
     // A repeated click can stop partway through one step. Only a host
     // continuing that step knows how many presses already reached the app.
+    let preparedPID: pid_t?
     let resumeClicks: Int
     var clicksDone = 0
     var ran = 0, of = 0
@@ -22,6 +23,7 @@ final class Host {
 
     init?(_ meta: Any?) throws {
         guard let m = (meta as? [String: Any])?["cu"] as? [String: Any] else { return nil }
+        preparedPID = m["preparedPID"] as? pid_t
         resumeClicks = m["clicks_done"] as? Int ?? 0
         context = m["context"] as? [String: Any]
         data = m["data"] as? Bool ?? false

@@ -155,7 +155,18 @@ func describe(_ step: Step, _ mem: AppMemory) -> String {
 
 func act(_ args: [String: Any]) throws -> Reply {
     let steps = try Step.parse(args["steps"])
-    let app = try launch(args["app"] as? String ?? "", nil)
+    let app: NSRunningApplication
+    if let pid = Session.current.host?.preparedPID {
+        // A prepared target must never implicitly launch a replacement or
+        // move its IDs to another app in the same batch.
+        guard let running = NSRunningApplication(processIdentifier: pid), !hasQuit(running),
+              !steps.contains(where: { if case .app = $0 { return true }; return false }) else {
+            throw CUError("the opening view no longer applies; read the intended app with state first")
+        }
+        app = running
+    } else {
+        app = try launch(args["app"] as? String ?? "", nil)
+    }
     for case .app(let name) in steps { if let other = runningApp(name) { memory(other.processIdentifier).keepPages() } }
     let looks = steps.allSatisfy { switch $0 { case .wait, .waitFor, .expect, .scroll, .scrollTo, .window: true; default: false } }
     if !looks { memory(app.processIdentifier).keepPages() }  // it is being worked in or shown now
