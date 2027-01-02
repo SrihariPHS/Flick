@@ -1049,11 +1049,9 @@ final class Act {
         return n.flatMap { $0.isFinite && abs($0) < 1e15 ? $0 : nil }  // no control goes further, and an Int could not hold it
     }
 
-    /// The field took the text, perhaps in its own way of writing it: 1000 as 1,000, a name completed.
+    /// The read used for evidence can already differ from the one that settled.
     private func took(_ now: String, _ want: String) -> Bool {
-        let letters = { (s: String) in s.lowercased().filter { $0.isLetter || $0.isNumber } }, a = letters(now), b = letters(want)
-        if b.isEmpty { return want.isEmpty ? now.isEmpty : now.contains(want.trimmingCharacters(in: .whitespacesAndNewlines)) }
-        return a.contains(b) || b.allSatisfy(\.isNumber) && a.sorted() == b.sorted()
+        now == want || tidied(now) == tidied(want)
     }
 
     private func set(_ e: AXUIElement, _ value: Any) throws {
@@ -1127,7 +1125,6 @@ final class Act {
                 return try set(field, s)
             }
             if textRoles.contains(role) { try focusField(e) }
-            let old = attr(e, kAXValueAttribute).map { text($0) }
             let done = setAttr(e, kAXValueAttribute, s as CFString) && settled({ attrString(e, kAXValueAttribute) == s })
             if !done {
                 // The app ignores set values: select everything and type over it.
@@ -1138,16 +1135,25 @@ final class Act {
                 if s.isEmpty { try pressKey("delete", pid, keys: true) } else { try typeOver(s) }
                 syncEvents()
                 if !settled({ attrString(e, kAXValueAttribute) == s }) {
-                    guard let raw = attr(e, kAXValueAttribute) else { notes.append("this field does not say what it reads: check the picture"); break }
+                    guard let raw = attr(e, kAXValueAttribute) else { throw CUError("the field value could not be checked") }
                     let now = text(raw)
-                    if subrole == "AXSecureTextField" { if now.count == s.count { remember(e, now); break } }
-                    // An empty field can show its hint as if it were its text.
-                    else if !took(now, s), !(s.isEmpty && now != old) { throw CUError("the field did not take it: it reads \"\(clip(now, 60))\"") }
+                    if subrole == "AXSecureTextField" {
+                        guard now.count == s.count else { throw CUError("the secure field did not take the value") }
+                        remember(e, now)
+                        break
+                    }
+                    guard took(now, s) else { throw CUError("the field did not keep the requested value; check it before continuing") }
                     notes.append("the field now reads \"\(clip(now, 60))\"")
                 }
             }
-            // What it reads now, which is not always what was sent. A field that does not say left a note above.
-            if let now = attr(e, kAXValueAttribute) { remember(e, text(now)) }
+            // Do not record a reverted value as the new goal, or press a
+            // following button after a field has already rejected the edit.
+            guard let raw = attr(e, kAXValueAttribute) else { throw CUError("the field value could not be checked") }
+            let observed = text(raw)
+            guard subrole == "AXSecureTextField" ? observed.count == s.count : took(observed, s) else {
+                throw CUError("the field did not keep the requested value; check it before continuing")
+            }
+            remember(e, observed)
             // A search field searches when confirmed, as if Return was pressed.
             if subrole == "AXSearchField" || role == "SearchField" { _ = perform(e, "AXConfirm") }
             // A box such as the font size shows the new value and applies it only when confirmed.
