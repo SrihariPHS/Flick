@@ -438,10 +438,11 @@ func relay(_ socketPath: String, _ dir: String, _ agent: pid_t, early: Bool = fa
     let claude = getppid()
     onExit(of: agent) { kill(claude, SIGKILL); try? FileManager.default.removeItem(atPath: dir); exit(0) }
     let engine: Int32
-    var prepared: ColdView.Target?
+    var opening: ColdView.Target?
+    let binding = NSLock()
     if early {
         guard let received = ColdView.receive(dir, agent: agent, engine: socketPath) else { exit(1) }
-        (engine, prepared) = received
+        (engine, opening) = received
     } else {
         startEngine(socketPath)
         guard let fd = connectEngine(socketPath) else { exit(1) }
@@ -468,7 +469,21 @@ func relay(_ socketPath: String, _ dir: String, _ agent: pid_t, early: Bool = fa
     let notes = DispatchSource.makeFileSystemObjectSource(fileDescriptor: folder, eventMask: .write, queue: .global())
     notes.setEventHandler {
         if (try? FileManager.default.removeItem(atPath: dir + "/tidy")) != nil { _ = ask("tidy", [:]) }
-        FirstRead.respond(in: dir, ask: ask)
+        FirstRead.respond(in: dir) { name, args in
+            guard early else { return ask(name, args) }
+            // A warm read already uses this relay. Bind it just like a
+            // transferred view so act need not find or launch an app again.
+            guard let id = (try? String(contentsOfFile: dir + "/request", encoding: .utf8)).flatMap(parse)?["request"] as? String,
+                  let pid = (args["app"] as? String).flatMap(pid_t.init),
+                  let start = ColdView.Target.start(pid) else { return nil }
+            let target = ColdView.Target(pid: pid, request: id, started: start)
+            guard target.current(dir),
+                  let reply = ask(name, args.merging(["prepare": true]) { $1 }),
+                  let view = FirstRead.preparedView(reply, pid: pid),
+                  target.current(dir) else { return nil }
+            binding.withLock { opening = target }
+            return view
+        }
     }
     notes.resume()
     var awaited = ""  // what the last watch waited for
@@ -536,6 +551,12 @@ func relay(_ socketPath: String, _ dir: String, _ agent: pid_t, early: Bool = fa
     while let line = fromClaude.next() {
         guard var message = parse(line) else { continue }
         let method = message["method"] as? String
+        let prepared = binding.withLock { opening }
+        func consumed() {
+            binding.withLock {
+                if opening?.request == prepared?.request { opening = nil }
+            }
+        }
         guard message["id"] != nil else { put(message, to: toEngine); continue }
         var params = message["params"] as? [String: Any] ?? [:]
         let name = params["name"] as? String
@@ -651,7 +672,7 @@ func relay(_ socketPath: String, _ dir: String, _ agent: pid_t, early: Bool = fa
         }
         if method == "tools/call", name == "state", result?["isError"] as? Bool == false,
            arguments["menu"] == nil, arguments["read"] == nil, arguments["find"] == nil {
-            prepared = nil
+            consumed()
         }
         if method == "tools/call", name == "act", var steps = arguments["steps"] as? [[String: Any]] {
             var said: [[String: Any]] = [], refused = false, round = 0, app = arguments["app"] as? String ?? ""
@@ -682,7 +703,7 @@ func relay(_ socketPath: String, _ dir: String, _ agent: pid_t, early: Bool = fa
                 guard let after = call(next)?["result"] as? [String: Any] else { break }
                 result = after
             }
-            if result?["isError"] as? Bool == false { prepared = nil }
+            if result?["isError"] as? Bool == false { consumed() }
             if !said.isEmpty { let both = said + text(result); result?["content"] = both }
             if refused { result?["isError"] = true }
         }

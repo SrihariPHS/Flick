@@ -113,15 +113,19 @@ enum FirstRead {
             if textOnly {
                 return text.hasPrefix("# Read only\n") && text.utf8.count <= 6000 ? text : nil
             }
-            // A previous engine accepts unknown arguments. Require explicit
-            // support for the pinned act path before supplying its targets.
-            let prefix = "# Prepared\n"
-            guard text.hasPrefix(prefix) else { return nil }
-            let view = text.dropFirst(prefix.count)
-            guard view.utf8.count <= 6000, view.prefix(while: { $0 != "\n" }).hasSuffix(" pid=\(pid)") else { return nil }
-            return String(view)
+            return preparedView(text, pid: pid)
         }
         return nil
+    }
+
+    static func preparedView(_ text: String, pid: pid_t) -> String? {
+        // A previous engine accepts unknown arguments. Require explicit
+        // support for the pinned act path before supplying its targets.
+        let prefix = "# Prepared\n"
+        guard text.hasPrefix(prefix) else { return nil }
+        let view = text.dropFirst(prefix.count)
+        guard view.utf8.count <= 6000, view.prefix(while: { $0 != "\n" }).hasSuffix(" pid=\(pid)") else { return nil }
+        return String(view)
     }
 
     /// Called by the relay's existing directory observer, on the same connection as act.
