@@ -828,6 +828,11 @@ pub struct View {
     first: bool,
 }
 
+impl View {
+    /// A list says it has the keyboard along with the item in it. The item comes later, and is the one that does.
+    fn focus(&self) -> Option<&Node> { self.nodes.iter().rfind(|n| n.focused) }
+}
+
 fn clean(s: &str, n: usize) -> String {
     let s = s.replace(['\r', '\n', '\t'], " ").replace('"', "'");
     util::clip(s.trim(), n)
@@ -1802,7 +1807,7 @@ impl Finder<'_> {
         let held = if let Some((x, y)) = point {
             self.start.nodes.iter().filter(|n| !n.name.is_empty() && x >= n.rect.left && x < n.rect.right && y >= n.rect.top && y < n.rect.bottom)
                 .min_by_key(|n| (n.rect.right - n.rect.left) as i64 * (n.rect.bottom - n.rect.top) as i64)
-        } else if step.get("key").is_some() { self.start.nodes.iter().find(|n| n.focused) } else { None };
+        } else if step.get("key").is_some() { self.start.focus() } else { None };
         match held {
             Some(n) => self.same_place(self.ids.nodes.iter().find(|o| o.id == n.id), n.id, &format!("\"{}\"", n.name)),
             None => Ok(()),
@@ -2539,7 +2544,7 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
     // Text put by hand into something that can't say what it holds.
     let unproved = std::cell::RefCell::new(None::<String>);
     // What had the keyboard when it was last looked at, and when that was. Null: nobody knows.
-    let keyboard = std::cell::RefCell::new(ids.nodes.iter().find(|n| n.focused).map(|n| (unsafe { runtime_id(&n.el) }, ids.at)));
+    let keyboard = std::cell::RefCell::new(ids.focus().map(|n| (unsafe { runtime_id(&n.el) }, ids.at)));
     // What had it before a key that opens something to type into.
     let opener = std::cell::RefCell::new(None::<(String, Vec<i32>)>);
     // Lives while steps go on behind the person's window, and never while Flick itself takes the front.
