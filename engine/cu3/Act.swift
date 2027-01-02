@@ -701,8 +701,15 @@ final class Act {
             }
             if !right, case .element(let e) = t, roleOf(e) == "PopUpButton", isWeb(e) {
                 var names: [String] = []
+                let beside = WebPopup(e)
                 // One that was still open is closed by a click: open it again.
-                func open() -> Bool { names = webOptions(e).map(nameOf); return names.contains { !$0.isEmpty } }
+                func open() -> Bool {
+                    guard let menu = beside?.menus.first else { names = webOptions(e).map(nameOf); return names.contains { !$0.isEmpty } }
+                    // Two of one name can only be told apart by pressing the item itself.
+                    let all = attrList(menu, kAXChildrenAttribute).filter { roleOf($0) == "MenuItem" }.map(nameOf)
+                    names = all.filter { name in all.filter { $0 == name }.count == 1 }
+                    return all.contains { !$0.isEmpty }
+                }
                 if !settledFor(0.5, open) || settledFor(0.12, { !open() }) { try click(t, right: false, count: 1, mods: []); _ = settledFor(0.5, open) }
                 if open() { mem.list = (e, names) }
             }
@@ -1473,6 +1480,7 @@ final class Act {
     /// can be told to press an option without doing so: look, and open it again if need be.
     private func pick(_ option: String, from e: AXUIElement) throws {
         let shows = { text(attr(e, kAXValueAttribute)).lowercased() == option.lowercased() }
+        if let web = WebPopup(e), let menu = web.menus.first { return try chooseWebOption(option, in: menu, for: web) }
         if let item = webOptions(e).first(where: { nameOf($0) == option }), perform(item, kAXPressAction), settledFor(0.5, shows) { return try closeList(e) }
         if !shows() {
             try closeList(e)

@@ -228,6 +228,53 @@ func rows() {
     check("rows: a second Delete among alike ones is refused after the redraw", !ok && log == ["Prize"], "\(r.held) \(r.error) \(log)")
 }
 
+// MARK: A select on a WebKit page: its menu opens beside the web view, and a second press closes it
+
+func select(_ log: @escaping (String) -> Void, options: [String] = ["Standard", "Extra large", "Delete all"]) -> El {
+    let button = El("PopUpButton", "Text size", value: options[0])
+    var menu: El?
+    button.press = {
+        log("popup")
+        if let open = menu, !open.gone { open.remove(); return }
+        let items = options.map { title -> El in
+            let item = El("MenuItem", title)
+            item.press = { log(title); button.value = title; menu?.remove() }
+            return item
+        }
+        menu = El("Menu", "", items)
+        outer.add(menu!)
+    }
+    return button
+}
+
+func popups() {
+    var log: [String] = []
+    var field = El("Group")
+    var r = Run { field = select({ log.append($0) }); $0.add(field) }
+    var ok = r.go([["set": r.id("Text size"), "value": "Extra large"]])
+    check("popup: set chooses from the menu beside the page", ok && field.value == "Extra large" && log == ["popup", "Extra large"], "\(r.error) \(log)")
+
+    log = []
+    r = Run { field = select({ log.append($0) }); $0.add(field) }
+    ok = r.go([["click": r.id("Text size")], ["click": "Extra large"]])
+    check("popup: click it and then the option in one act", ok && field.value == "Extra large" && log == ["popup", "Extra large"], "\(r.error) \(log)")
+
+    log = []
+    r = Run { field = select({ log.append($0) }); $0.add(field) }
+    ok = r.go([["click": r.id("Text size")]])
+    r.act.read()
+    check("popup: a click leaves it open", ok && log == ["popup"], "\(r.error) \(log)")
+    ok = r.go([["click": r.id("Extra large")]])
+    check("popup: the option by id in the next act", ok && field.value == "Extra large" && log == ["popup", "Extra large"], "\(r.error) \(log)")
+
+    log = []
+    r = Run { field = select({ log.append($0) }); $0.add(field) }
+    ok = r.go([["click": r.id("Text size")], ["click": "Delete all"]])
+    check("popup: a risky option still asks first", !ok && r.held == "Delete all" && log == ["popup"] && field.value == "Standard", "\(r.held) \(r.error) \(log)")
+    ok = r.go([["click": "Delete all"]], allow: "Delete all")
+    check("popup: and is chosen after the yes", ok && field.value == "Delete all" && log == ["popup", "Delete all"], "\(r.held) \(r.error) \(log)")
+}
+
 /// Last, as a stopped run stays stopped.
 func stopped() {
     let b = Basket()
@@ -245,7 +292,7 @@ enum StepsTest {
         try session.use {
             session.begin("run")
             defer { session.end() }
-            repeats(); moved(); rows(); stopped()
+            popups(); repeats(); moved(); rows(); stopped()
         }
         print("\(checks - failures)/\(checks) step checks passed")
         exit(failures == 0 ? 0 : 1)
