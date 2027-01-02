@@ -1254,26 +1254,37 @@ final class Act {
     }
 
     private func setNumber(_ e: AXUIElement, _ want: Double) throws {
+        // One set can require many separate AX presses. Stop applies between
+        // those presses too, including the optional reversal of a trial step.
+        func checkStop() throws {
+            guard !session.isCancelled else { throw CUError("stopped") }
+        }
         let read = { (attr(e, kAXValueAttribute) as? NSNumber)?.doubleValue ?? 0 }
         let lo = (attr(e, kAXMinValueAttribute) as? NSNumber)?.doubleValue ?? 0, hi = (attr(e, kAXMaxValueAttribute) as? NSNumber)?.doubleValue ?? 1
         let isSlider = roleOf(e) == "Slider"
         // A knob lands near enough. A count is the number asked for: on a stepper to 10000, 10 is not 14.
         let near = isSlider ? max((hi - lo) * 0.004, 1e-6) : max(abs(want) * 1e-9, 1e-6)
         if isSlider && (want < lo || want > hi) { throw CUError("range is \(lo)..\(hi)") }
+        try checkStop()
         if setAttr(e, kAXValueAttribute, want as CFNumber), settled({ abs(read() - want) <= near }) { return }
         // One step up or down shows how far a step goes: if whole steps land on the value, step there.
-        func nudge() -> Double {
+        func nudge() throws -> Double {
             let was = read()
+            try checkStop()
             guard perform(e, was < want ? kAXIncrementAction : kAXDecrementAction) else { return 0 }
+            try checkStop()
             _ = settled { read() != was }
+            try checkStop()
             return abs(read() - was)
         }
         if abs(read() - want) > near {
-            let step = nudge(), left = step > 0 ? abs(read() - want) / step : .infinity
+            let step = try nudge(), left = step > 0 ? abs(read() - want) / step : .infinity
             if left <= 100, abs(left - left.rounded()) < 0.02 {
-                for _ in 0..<Int(left.rounded()) where nudge() == 0 { break }
+                for _ in 0..<Int(left.rounded()) { if try nudge() == 0 { break } }
             } else if !isSlider, left > 100, left.isFinite {
-                _ = perform(e, read() < want ? kAXDecrementAction : kAXIncrementAction)
+                let reverse = read() < want ? kAXDecrementAction : kAXIncrementAction
+                try checkStop()
+                _ = perform(e, reverse)
                 throw CUError("it moves by \(step) at a time and is too far from \(want); it was left at \(read()). Set the field beside it instead")
             }
         }
@@ -1288,7 +1299,9 @@ final class Act {
         var aim = want
         for _ in 0..<4 {
             let start = read()
-            clickAt(spot(min(hi, max(lo, aim))), pid)
+            let target = spot(min(hi, max(lo, aim)))
+            try checkStop()
+            clickAt(target, pid)
             syncEvents()
             guard settled({ read() != start }) else { break }
             if abs(read() - want) <= near * 2 { return }
