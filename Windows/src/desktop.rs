@@ -1183,6 +1183,15 @@ impl Uia {
         }
     }
 
+    /// The same control as it is now. None once it has gone.
+    fn again(&self, n: &Node) -> Option<Node> {
+        // A hidden box still answers, and would still take a click nobody could see.
+        let h = unsafe { n.el.CurrentNativeWindowHandle() }.ok()?;
+        if !h.is_invalid() && !unsafe { IsWindowVisible(h) }.as_bool() { return None; }
+        let now = unsafe { n.el.BuildUpdatedCache(&self.cache) }.ok().and_then(|e| self.node(e))?;
+        Some(Node { id: n.id, ..now })
+    }
+
     /// What has the keyboard now.
     fn focus(&self) -> Option<Node> { unsafe { self.a.GetFocusedElementBuildCache(&self.cache) }.ok().and_then(|e| self.node(e)) }
 
@@ -1606,9 +1615,11 @@ fn same_name<'a>(names: impl Iterator<Item = &'a str> + Clone, want: &str) -> Op
 
 /// The control with this very name. A label beside a box often has the box's own name, so what can hold a value comes
 /// first when something is to be set, and anything but plain text otherwise.
+fn settable(role: &str) -> bool { matches!(role, "Edit" | "ComboBox" | "Document" | "CheckBox" | "RadioButton" | "Slider" | "Spinner" | "ListItem") }
+
 fn named<'a>(nodes: &'a [Node], want: &str, setting: bool) -> Option<&'a Node> {
     let rank = |n: &Node| {
-        let fits = if setting { matches!(n.role, "Edit" | "ComboBox" | "Document" | "CheckBox" | "RadioButton" | "Slider" | "Spinner" | "ListItem") } else { n.role != "Text" };
+        let fits = if setting { settable(n.role) } else { n.role != "Text" };
         (!fits, n.flags.contains(&"disabled"))
     };
     nodes.iter().filter(|n| n.name.to_lowercase() == want).min_by_key(|n| rank(n)).or_else(|| {
@@ -1651,12 +1662,48 @@ impl Finder<'_> {
         if stopped() { return Err(STOPPED.into()); }
         let missing = || format!("nothing labelled {target} in {}", self.window.app);
         let name = target.as_str().ok_or_else(missing)?;
-        if name.strip_prefix('e').is_some_and(|n| n.parse::<usize>().is_ok()) {
+        let by_id = name.strip_prefix('e').is_some_and(|n| n.parse::<usize>().is_ok());
+        // A setting must not follow a checkbox label onto a replacement field.
+        let original = if setting { element(self.ids, target, true).or_else(|| element(self.start, target, true)) } else { None };
+        let checkbox = original.filter(|n| n.role == "CheckBox");
+        let changed = || format!("the checkbox {target} changed or is ambiguous. Read the window again before continuing");
+        let check = |view: &View, n: &Node| {
+            if let Some(old) = checkbox {
+                // A tab or a button may share a box's name; only something that can be set could be mistaken for it.
+                if unsafe { runtime_id(&n.el) != runtime_id(&old.el) } || n.name != old.name || n.role != old.role
+                    || !by_id && view.nodes.iter().any(|other| other.id != n.id && settable(other.role) && other.name.to_lowercase() == n.name.to_lowercase()) {
+                    return Err(changed());
+                }
+            }
+            Ok(())
+        };
+        if let Some(old) = checkbox {
+            // By id: ask that one control again. Reading the whole window for each box costs more than the press.
+            if by_id {
+                // Before the first step the window has only just been read, so that reading answers.
+                let just_read = element(self.start, target, true).filter(|_| self.ran == 0 && unsafe { !runtime_id(&old.el).is_empty() }).cloned();
+                // A list that was sorted again can hand this box to another row.
+                if self.ran == 0 && just_read.is_some() { same_row(self.ids, self.start, target, true).map_err(|_| changed())?; }
+                let n = just_read.or_else(|| self.uia.again(old)).ok_or_else(changed)?;
+                check(self.start, &n)?;
+                // Gone since it was read. Being pushed below the fold by the step before is not that.
+                if !sized(n.rect) && sized(old.rect) { return Err(changed()); }
+                return Ok(n);
+            }
+            // Further down than the first look reaches, it is found by the longer reads below.
+            if let Some(n) = element(self.start, target, true).filter(|_| self.ran == 0) {
+                check(self.start, n)?;
+                // By name too, the row the model read can have been handed to something else.
+                same_row(self.ids, self.start, target, true).map_err(|_| changed())?;
+                return self.late(n, &self.start.text);
+            }
+        }
+        if by_id {
             return element(self.ids, target, setting).or_else(|| element(self.start, target, setting)).cloned().ok_or_else(|| format!("{target} is not on screen any more. Read the window again"));
         }
         let want = name.trim().to_lowercase();
         if self.ran == 0 {
-            if let Some(n) = element(self.ids, target, setting) { return Ok(n.clone()); }
+            if checkbox.is_none() { if let Some(n) = element(self.ids, target, setting) { return Ok(n.clone()); } }
             if let Some(n) = named(&self.start.nodes, &want, setting) { return self.late(n, &self.start.text); }
         }
         let end = Instant::now() + Duration::from_millis(if self.ran == 0 { 500 } else { 6000 });
@@ -1671,6 +1718,7 @@ impl Finder<'_> {
                 if let Some(n) = named(&v.nodes, &want, setting) {
                     if !n.flags.contains(&"disabled") || Instant::now() > end {
                         if Instant::now() > end { util::log(&format!("a step waited {} ms for its control", began.elapsed().as_millis())); }
+                        check(&v, n)?;
                         return self.late(n, &v.text);
                     }
                 }
@@ -1685,6 +1733,7 @@ impl Finder<'_> {
             }
             std::thread::sleep(Duration::from_millis(80));
         }
+        if checkbox.is_some() { return Err(changed()); }
         element(self.ids, target, setting).cloned().ok_or_else(missing)
     }
 
@@ -1853,6 +1902,21 @@ fn a_box_that_runs_off_its_window_is_clicked_where_it_shows() {
     assert_eq!(points(RECT { left: 40, top: 900, right: 640, bottom: 990 }, window).len(), 1);
 }
 
+/// A press that was allowed goes only to a button with the same things beside it as when it was asked about.
+fn same_row(asked: &View, now: &View, target: &Value, setting: bool) -> Result<(), String> {
+    let line = |v: &View| element(v, target, setting).map(|n| {
+        let said: Vec<(u32, RECT, String)> = v.nodes.iter().map(|o| (o.id, o.rect, format!("{} {}", o.name, o.value.as_deref().unwrap_or("")).trim().to_string())).collect();
+        let at = |r: RECT| (r.left, r.top, r.bottom);
+        crate::outcome::beside(said.iter().map(|(id, r, s)| (*id, at(*r), s.as_str())), n.id, at(n.rect))
+    });
+    match (line(asked), line(now)) {
+        (Some(a), Some(b)) if a == b => Ok(()),
+        _ => Err(format!("what is beside {target} changed since it was allowed. Nothing was pressed. Read the window again")),
+    }
+}
+
+fn sized(r: RECT) -> bool { r.right > r.left && r.bottom > r.top }
+
 /// A control can change what it says between the read and the press: Report becomes Send. What was judged, and maybe
 /// allowed, was the old name, so nothing else is pressed. A count that goes up is still the same control.
 fn same_still(n: &Node) -> Result<(), String> {
@@ -1999,6 +2063,8 @@ unsafe fn set_value(uia: &Uia, w: &Window, n: &Node, value: &Value, confirmed_bo
                     *confirmed_box = (n.role == "CheckBox").then_some(on);
                     return Some(said(if on { "on" } else { "off" }));
                 }
+                // Told to its window, even a greyed-out box would change.
+                if n.flags.contains(&"disabled") { return Some(Err(format!("{} \"{}\" is disabled", n.role, n.name))); }
                 // The usual way brings some older apps to the front. Telling its window directly doesn't.
                 let was = p.CurrentToggleState().ok();
                 if told(n) {
@@ -2414,6 +2480,7 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
                     return Ok("clicked that place".into());
                 }
                 let n = &find(t, false)?;
+                if at.agreed { same_row(at.ids, at.start, t, false)?; }
                 labels.push((n.role.to_string(), n.name.clone()));
                 return press_node(uia, n, background);
             }
@@ -2428,6 +2495,8 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
                     (x, y, format!("at {x},{y}"))
                 } else {
                     let n = &find(t, false)?;
+                    // A double click is judged and allowed like a click, so it is held to the same row.
+                    if at.agreed && !right { same_row(at.ids, at.start, t, false)?; }
                     if let Some(p) = pattern::<IUIAutomationScrollItemPattern>(&n.el, UIA_ScrollItemPatternId) { let _ = p.ScrollIntoView(); }
                     if !right { labels.push((n.role.to_string(), n.name.clone())); }
                     let (x, y) = spot(uia, n)?;
@@ -2447,7 +2516,7 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
                 }
                 if let Some(done) = set_value(uia, &w, n, &step["value"], &mut confirmed_box) {
                     if let Some(on) = confirmed_box {
-                        boxes.insert(n.id, (n.name.clone(), if on { "on" } else { "off" }));
+                        boxes.insert(n.id, (n.clone(), if on { "on" } else { "off" }));
                     }
                     labels.push((n.role.to_string(), n.name.clone()));
                     return done;
@@ -2730,9 +2799,14 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
     // A later setting or the app itself can undo an earlier one. Reuse the settled view.
     if !failed && only_boxes && !boxes.is_empty() {
         let form = after.as_ref().ok().filter(|v| v.window.hwnd == w.hwnd);
-        for (id, (name, state)) in boxes {
-            let confirmed = form.is_some_and(|v| v.nodes.iter().any(|n|
-                n.id == id && n.role == "CheckBox" && n.name == name && n.flags.contains(&state)));
+        for (id, (set, state)) in boxes {
+            let holds = |n: &Node| n.role == "CheckBox" && n.name == set.name && n.flags.contains(&state);
+            // A long form is read only so far. A box past that point is asked itself.
+            let confirmed = form.is_some_and(|v| match v.nodes.iter().find(|n| n.id == id) {
+                Some(n) => holds(n),
+                None => !v.watchable && uia.again(&set).as_ref().is_some_and(|n| sized(n.rect) && holds(n)),
+            });
+            let name = &set.name;
             if !confirmed {
                 failed = true;
                 did.push(format!("final check failed: couldn't confirm CheckBox \"{name}\" is {state}. Read the form before continuing. Do not repeat completed steps."));

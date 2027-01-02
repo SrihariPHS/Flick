@@ -726,7 +726,10 @@ impl<W: Write> Session<W> {
 
     fn begin_judging(&mut self) {
         let Some(job) = &self.job else { return };
-        let data = json!({"request": job.request.text, "before_any_action": crate::text::clip(&job.request.before, 6000),
+        // The window in front was read before anyone could be asked. It leaves the PC only with access to that app.
+        let front = format!("state|{}", job.request.focus.trim().to_lowercase());
+        let before = if job.request.auto_access || job.approved.contains(&front) { job.request.before.as_str() } else { "" };
+        let data = json!({"request": job.request.text, "before_any_action": crate::text::clip(before, 6000),
             "observations": job.observations.iter().rev().take(3).map(|o| crate::text::clip(o, 6000)).collect::<Vec<_>>(),
             "any_action_ran": job.mutated, "assistant_stopped": job.judging.as_ref().is_some_and(|j| j.1 != "reported"), "controls_pressed": job.pressed, "assistant_claim": job.judging.as_ref().map(|j| j.0.reply.clone())});
         self.start_turn(format!("{}\n{}", prompts::JUDGE, data), &[], prompts::check_schema(), "judge");
@@ -2457,6 +2460,22 @@ mod tests {
         b.s.command(Command::Settle(1, Some(r)));
         b.call("thread/start");
         assert!(!b.told().iter().any(|e| matches!(e, Event::Failed(_))), "nothing old is said");
+    }
+
+    #[test]
+    fn the_check_sees_the_window_in_front_only_with_access_to_it() {
+        for (auto, approved, shown) in [(false, "", false), (false, "state|paint", false), (false, "state|notepad", true), (true, "", true)] {
+            let mut b = Bench::new();
+            let mut r = b.ask("What is this?");
+            (r.auto_access, r.focus) = (auto, "Notepad".into());
+            if !approved.is_empty() { r.approved = vec![approved.into()]; }
+            b.s.command(Command::Submit(r));
+            b.begun("t1", "u1");
+            let job = b.s.job.as_mut().unwrap();
+            (job.request.before, job.judge_thread) = ("a private diary line".into(), Some("j1".into()));
+            b.s.begin_judging();
+            assert_eq!(b.call("turn/start").to_string().contains("private diary"), shown, "{auto} {approved}");
+        }
     }
 
     #[test]

@@ -185,13 +185,13 @@ fn a_box_that_took_only_the_start_is_told_from_one_that_took_it_all() {
 pub fn never_began(text: &str) -> bool {
     static R: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let why = text.split_once(" failed: ").map_or(text, |(_, why)| why);
-    R.get_or_init(|| regex::Regex::new(r"(?i)switched to background|is disabled|nothing labelled|is not on screen|no menu item|has no option|takes (?:true or false|a number)|goes from .+ to|unknown (?:key|step|id)|no installed app|doesn't exist|would run, not open|be scrolled into view|a question came up first|needs? the window in front|no steps given|malformed stroke|drew nothing|nothing was (?:typed|pressed)").unwrap())
+    R.get_or_init(|| regex::Regex::new(r"(?i)switched to background|is disabled|nothing labelled|is not on screen|no menu item|has no option|takes (?:true or false|a number)|goes from .+ to|unknown (?:key|step|id)|no installed app|doesn't exist|would run, not open|be scrolled into view|a question came up first|needs? the window in front|no steps given|malformed stroke|drew nothing|nothing was (?:typed|pressed)|changed or is ambiguous").unwrap())
         .is_match(why.lines().next().unwrap_or(""))
 }
 
 #[test]
 fn a_step_that_never_began_is_told_from_one_that_may_have() {
-    for t in ["did: step 1 failed: Button \"Export\" is disabled. The steps after it did not run.\nNo visible change", "did: pressed Button \"A\"; step 2 failed: no menu item “Export”. The steps after it did not run.", "No installed app is called “Foo”."] {
+    for t in ["did: step 1 failed: Button \"Export\" is disabled. The steps after it did not run.\nNo visible change", "did: pressed Button \"A\"; step 2 failed: no menu item “Export”. The steps after it did not run.", "No installed app is called “Foo”.", "did: step 1 failed: the checkbox \"e4\" changed or is ambiguous. Read the window again before continuing. The steps after it did not run."] {
         assert!(never_began(t), "{t}");
     }
     for t in ["did: step 1 failed: pressed \"Wi-Fi\", but it did not change. The steps after it did not run.", "The person switched to another window after 4 characters, so typing stopped there",
@@ -420,4 +420,27 @@ mod tests {
         assert!(claims_action("I opened Notepad and typed it."));
         assert!(!claims_action("Paris is the capital of France."));
     }
+}
+
+#[test]
+fn a_button_handed_to_another_row_is_told_from_one_that_stayed() {
+    let button = (300, 100, 120);
+    let row = |who: &'static str, top| vec![(1, (0, top, top + 400), "Messages"), (2, (10, 101, 117), who), (7, button, "Delete"), (3, (10, 131, 147), "Draft to Sam")];
+    let read = |v: Vec<(u32, (i32, i32, i32), &'static str)>| beside(v.into_iter(), 7, button);
+    assert_eq!(read(row("Draft to Priya", 0)), ["Draft to Priya"]);
+    assert_ne!(read(row("Draft to Priya", 0)), read(row("Tax return", 0)));
+    assert_eq!(read(row("Draft to Priya", 0)), read(row("Draft to Priya", 40)));
+}
+
+/// What is written on the same line as a control, left to right, from (left, top, bottom) of each. A list can hand one
+/// row's button to another while a person is still being asked about it, and "Delete" says the same in every row.
+pub fn beside<'a>(all: impl Iterator<Item = (u32, (i32, i32, i32), &'a str)>, id: u32, at: (i32, i32, i32)) -> Vec<String> {
+    let (_, top, bottom) = at;
+    let mut near: Vec<(i32, &str)> = all.filter(|(other, (_, t, b), said)| {
+        let middle = (t + b) / 2;
+        // A list or a pane around the row is much taller than anything written in it.
+        *other != id && !said.is_empty() && middle >= top && middle < bottom && b - t <= 2 * (bottom - top)
+    }).map(|(_, r, said)| (r.0, said)).collect();
+    near.sort_unstable();
+    near.into_iter().map(|(_, said)| said.to_string()).collect()
 }

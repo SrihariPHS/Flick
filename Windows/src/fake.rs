@@ -434,10 +434,20 @@ impl<W: Write> Fake<W> {
             let spec: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("interrupt.json")).unwrap()).unwrap();
             let mut report = vec![];
             let mut passed = true;
+            let mut read = String::new();
             for action in spec["calls"].as_array().unwrap() {
                 let name = action["tool"].as_str().unwrap();
                 if self.pause(action["delay"].as_u64().unwrap_or(0), turn) { return interrupted(self); }
-                let Some((ok, reply)) = self.tool(thread, turn, name, action["args"].clone()) else { return interrupted(self) };
+                let mut args = action["args"].clone();
+                // "@Lake" is the id the last read gave Lake, so a fixture can address controls as a model does.
+                for step in args["steps"].as_array_mut().into_iter().flatten() {
+                    let Some(want) = step["set"].as_str().and_then(|s| s.strip_prefix('@')) else { continue };
+                    let named = format!("\"{want}\"");
+                    let id = read.lines().find(|l| l.contains("CheckBox") && l.contains(&named)).and_then(|l| l.split_whitespace().next());
+                    if let Some(id) = id.map(str::to_string) { step["set"] = json!(id); }
+                }
+                let Some((ok, reply)) = self.tool(thread, turn, name, args) else { return interrupted(self) };
+                if name == "state" { read = reply.clone(); }
                 let line = if name == "act" || name == "mark" { reply.lines().next().unwrap_or("").chars().take(180).collect::<String>() } else { String::new() };
                 report.push(format!("{name}={ok} {line}"));
                 let _ = std::fs::write(dir.join("interrupt-reply.txt"), report.join(" / "));
