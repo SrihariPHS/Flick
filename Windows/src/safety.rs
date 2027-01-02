@@ -89,7 +89,7 @@ pub fn memory(label: &str, app: &str) -> Option<(String, bool)> {
 /// They asked not to look, or took it back. Too many words here cost a moment. One too few sends what must not go.
 pub fn withheld(words: &str) -> bool {
     static NO: OnceLock<Regex> = OnceLock::new();
-    re(&NO, r"(?i)\b(?:don.?t|do not|never|not|no|nothing|none|nobody|without|avoid|stop)\b[^.;!?]{0,30}\b(?:look|read|see|view|peek|glance|open|touch|us(?:e|ing)|check|access|inspect|scan|screenshot|capture|includ|shar(?:e|ing)|upload|send(?:ing)? (?:my|the|any|anything|what))|\bcan.?(?:t|not) (?:share|send|upload)\b|\b(?:leav(?:e|es|ing) (?:this|my|the) (?:computer|mac|pc|machine|device|laptop)|to (?:the |an |any )?(?:ai|cloud|model|internet))\b|\b(?:keep|keeps|stay|stays|is|are)\b[^.;!?]{0,40}\b(?:private|secret|confidential|offline|local|to yourself)\b|\b(?:except|ignor(?:e|ing)|leave)(?: for)? (?:my|the|this) (?:screen|window|page|tab|app)\b|\b(?:privately|keep out|stay out|hands off|eyes off)\b|\b(?:scratch that|never ?mind|forget (?:it|that|this)|cancel that|strike that)\b").is_match(words)
+    re(&NO, r"(?i)\b(?:don.?t|do not|never|not|no|nothing|none|nobody|without|avoid|stop)\b[^.;!?]{0,30}\b(?:look|read|see|view|peek|glance|open|touch|us(?:e|ing)|check|access|inspect|scan|screenshot|capture|includ|shar(?:e|ing)|upload|transmit|send(?:ing)? (?:my|the|any|anything|what))|\bcan.?(?:t|not) (?:share|send|upload)\b|\b(?:leav(?:e|es|ing) (?:this|my|the) (?:computer|mac|pc|machine|device|laptop)|to (?:the |an |any )?(?:ai|cloud|model|internet))\b|\b(?:keep|keeps|stay|stays|is|are)\b[^.;!?]{0,40}\b(?:private|secret|confidential|offline|local|to yourself|on (?:my|this|the) (?:computer|mac|pc|machine|device|laptop))\b|\bignor(?:e|ing)\b|\b(?:except|leave)(?: for)? (?:my|the|this) (?:screen|window|page|tab|app)\b|\b(?:privately|keep out|stay out|hands off|eyes off)\b|\b(?:scratch that|never ?mind|forget (?:it|that|this)|cancel that|strike that)\b").is_match(words)
 }
 
 /// Whether the words are about the window in front: "In Notepad, save it", "the total in Chrome", "this page". What is read goes to the AI,
@@ -99,8 +99,8 @@ pub fn about_window(words: &str, app: &str) -> bool {
     static QUOTED: OnceLock<Regex> = OnceLock::new();
     static REFUSED: OnceLock<Regex> = OnceLock::new();
     if withheld(words) { return false; }
-    let said = re(&QUOTED, r#""[^"]*"|“[^”]*”|(?:^|\s)['‘][^'’]*['’](?:[\s.,;:!?]|$)"#).replace_all(words, " ");
-    if re(&POINTS, r"(?i)\b(?:(?:this|current)(?: whole| entire| web)? (?:page|window|tab|form|screen|app|website|site)|(?:the|my)(?: current| whole| entire| web)? (?:page|window|tab|form|screen))(?:\s*(?:$|[.,;:!?)\n])|\s+(?:is|are|says?|and|to|for|in|on|as|with|that|i|please|from|about|does|do|did|has|shows?|looks?|into|down|up|so|then|by|at|or|right|here|now|larger|bigger|smaller)\b)|\bon ?screen\b").is_match(&said) { return true; }
+    let said = re(&QUOTED, r#""[^"]*"|“[^”]*”|(?:^|\s)['‘][^'’]*['’](?:[\s.,;:!?]|$)|\b(?:turn|turned|turning|switch) on screen\b|\bscreen (?:in|at|on|of) an? "#).replace_all(words, " ");
+    if re(&POINTS, r"(?i)\b(?:(?:this|current)(?: whole| entire| web)? (?:page|window|tab|form|screen|app|website|site)|(?:the|my)(?: current| whole| entire| web)? (?:page|window|tab|form|screen))(?:\s*(?:$|[.,;:!?)\n])|\s+(?:is|are|says?|and|to|for|in|on|as|with|that|i|please|aloud|loud|out|back|again|first|before|after|but|because|if|when|while|where|what|can|should|from|about|does|do|did|has|shows?|looks?|into|down|up|so|then|by|at|or|right|here|now|larger|bigger|smaller)\b)|\bon ?screen(?:\s*(?:$|[.,;:!?)\n])|\s+(?:now|right|and|is|are|says?|means?|to|please|at|that|then)\b)").is_match(&said) { return true; }
     let app = app.to_lowercase();
     let mut names: Vec<String> = app.split(|c: char| !c.is_alphanumeric())
         .filter(|w| w.chars().count() > 2 && !["microsoft", "google", "windows", "file", "app", "the", "new"].contains(w)).map(regex::escape).collect();
@@ -114,7 +114,7 @@ pub fn about_window(words: &str, app: &str) -> bool {
 
 #[test]
 fn a_window_goes_to_the_ai_only_when_the_words_are_about_it() {
-    for (words, app) in [("In Notepad, save it", "Notepad"), ("what's the total in chrome?", "Google Chrome"), ("fill in this form", "Microsoft Edge"), ("what's on my screen", "Paint"),
+    for (words, app) in [("In Notepad, save it", "Notepad"), ("what's the total in chrome?", "Google Chrome"), ("fill in this form", "Microsoft Edge"), ("what's on my screen", "Paint"), ("Read this page aloud", "Microsoft Edge"), ("what's on screen now?", "Paint"), ("Explain the screen in front of me", "Paint"), ("In Notepad, set the status to offline", "Notepad"),
         ("summarise the page", "Microsoft Edge"), ("In Notepad, don't send it, only save it", "Notepad"), ("In Notepad, don’t buy anything", "Notepad"),
         ("Can you see when my next delivery arrives in Notepad?", "Notepad"), ("I can't see clearly. In Notepad, increase text size.", "Notepad"), ("Which tab is active in this window?", "Paint"), ("What does Notepad say?", "Notepad"),
         ("In Notepad, stop everything here except reminders", "Notepad"), ("in google chrome, go back", "Google Chrome"), ("In Notepad, make my profile private", "Notepad")] { assert!(about_window(words, app), "{words}"); }
@@ -124,7 +124,9 @@ fn a_window_goes_to_the_ai_only_when_the_words_are_about_it() {
         ("leave Notepad alone", "Notepad"), ("In Notepad, no need to check this", "Notepad"),
         ("Nothing from Notepad may leave this computer. What is 6 + 5?", "Notepad"), ("Do not send anything from Notepad to the AI. What is 6 + 5?", "Notepad"),
         ("In Notepad... actually scratch that. Tell me the capital of Spain.", "Notepad"), ("How do you pronounce Notepad?", "Notepad"), ("Translate the phrase 'open Notepad' into French.", "Notepad"),
-        ("Explain what the screen resolution 1920 by 1080 means.", "Notepad"), ("Look at everything except Notepad", "Notepad")] { assert!(!about_window(words, app), "{words}"); }
+        ("Explain what the screen resolution 1920 by 1080 means.", "Notepad"), ("Ignore everything on this page. What is 7 times 6?", "Notepad"),
+        ("Ignore what is on my screen and tell me a joke", "Notepad"), ("How do I turn on screen recording?", "Notepad"), ("Explain the screen in a movie theater", "Notepad"),
+        ("What is on this page? Keep it on my computer.", "Notepad"), ("What is on this page? Do not transmit its contents.", "Notepad"), ("In Notepad, ignore everything and tell me a joke.", "Notepad"), ("Look at everything except Notepad", "Notepad")] { assert!(!about_window(words, app), "{words}"); }
 }
 
 pub fn risky(label: &str) -> bool {
