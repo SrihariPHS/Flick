@@ -689,7 +689,7 @@ impl<W: Write> Session<W> {
         let approved = r.approved.clone();
         // Queue the baseline on the same worker as subsequent actions. It always
         // precedes them, but neither model startup nor the UI has to wait for it.
-        let snapshot = self.tools.prepare(if r.background { 0 } else { r.initial_window }, r.asked);
+        let snapshot = self.tools.prepare(if r.background || crate::safety::withheld(&r.text) { 0 } else { r.initial_window }, r.asked);
         self.requests += 1;
         self.clock = Clock { asked: Some(Instant::now()), ..Default::default() };
         self.clock.think(false);
@@ -754,6 +754,7 @@ impl<W: Write> Session<W> {
         // Why it was left out is logged, never what it held.
         let without = |why: &str| { if waited < Duration::from_secs(5) && job.request.initial_window != 0 { note(&format!("first view: left out, {why}")); } String::new() };
         let Some(g) = &job.glanced else { return without("not read in time") };
+        if !crate::safety::about_window(&r.text, &r.focus) { return without("the words are not about it"); }
         if r.background || job.used_tools { return without("not a new foreground request"); }
         if !g.fit { return without("not a small, whole, plain window"); }
         if app.is_empty() || g.app.trim().to_lowercase() != app { return without("the app in front is not the one read"); }
@@ -779,7 +780,10 @@ impl<W: Write> Session<W> {
         let Some(job) = &self.job else { return };
         // The window in front was read before anyone could be asked. It leaves the PC only with access to that app.
         let front = format!("state|{}", job.request.focus.trim().to_lowercase());
-        let before = if job.request.auto_access || job.approved.contains(&front) { job.request.before.as_str() } else { "" };
+        // And only if the words or a step were about that app.
+        let app = job.request.focus.trim().to_lowercase();
+        let about = crate::safety::about_window(&job.request.text, &app) || !app.is_empty() && job.observations.iter().any(|o| o.to_lowercase().contains(&app));
+        let before = if about && (job.request.auto_access || job.approved.contains(&front)) { job.request.before.as_str() } else { "" };
         let data = json!({"request": job.request.text, "before_any_action": crate::text::clip(before, 6000),
             "observations": job.observations.iter().rev().take(3).map(|o| crate::text::clip(o, 6000)).collect::<Vec<_>>(),
             "any_action_ran": job.mutated, "assistant_stopped": job.judging.as_ref().is_some_and(|j| j.1 != "reported"), "controls_pressed": job.pressed, "assistant_claim": job.judging.as_ref().map(|j| j.0.reply.clone())});
@@ -2074,10 +2078,12 @@ mod tests {
         }
     }
 
-    fn over_notepad(approved: &str, app: &str, fit: bool, background: bool) -> (Bench, String) {
+    fn over_notepad(approved: &str, app: &str, fit: bool, background: bool) -> (Bench, String) { asked_over_notepad("In Notepad, send it", approved, app, fit, background) }
+
+    fn asked_over_notepad(words: &str, approved: &str, app: &str, fit: bool, background: bool) -> (Bench, String) {
         let mut b = Bench::new();
         *b.wire.3.lock().unwrap() = Some(Glance { app: app.into(), fit, text: "# window \"Draft\" (Notepad)\ne7 Button \"Send\"\ne8 Text \"card 4111 1111 1111 1111\"".into() });
-        let mut r = b.ask("send it");
+        let mut r = b.ask(words);
         (r.auto_access, r.focus, r.initial_window, r.background) = (false, "Notepad".into(), 5, background);
         if !approved.is_empty() { r.approved = vec![approved.into()]; }
         b.s.command(Command::Submit(r));
@@ -2100,6 +2106,10 @@ mod tests {
             let (b, said) = over_notepad(approved, app, fit, background);
             assert!(!said.contains("e7 Button"), "{approved} {app} {fit} {background}");
             assert_eq!(*b.wire.4.lock().unwrap(), 0);
+        }
+        for words in ["What is 6 + 5?", "Do not read Notepad. What is 6 + 5?"] {
+            let (_, said) = asked_over_notepad(words, "state|notepad", "Notepad", true, false);
+            assert!(!said.contains("e7 Button"), "{words}");
         }
     }
 
@@ -2587,9 +2597,10 @@ mod tests {
 
     #[test]
     fn the_check_sees_the_window_in_front_only_with_access_to_it() {
-        for (auto, approved, shown) in [(false, "", false), (false, "state|paint", false), (false, "state|notepad", true), (true, "", true)] {
+        for (words, auto, approved, shown) in [("What does Notepad say?", false, "", false), ("What does Notepad say?", false, "state|paint", false), ("What does Notepad say?", false, "state|notepad", true),
+            ("What does Notepad say?", true, "", true), ("What is 6 + 5?", true, "", false)] {
             let mut b = Bench::new();
-            let mut r = b.ask("What is this?");
+            let mut r = b.ask(words);
             (r.auto_access, r.focus) = (auto, "Notepad".into());
             if !approved.is_empty() { r.approved = vec![approved.into()]; }
             b.s.command(Command::Submit(r));
@@ -2597,7 +2608,7 @@ mod tests {
             let job = b.s.job.as_mut().unwrap();
             (job.request.before, job.judge_thread) = ("a private diary line".into(), Some("j1".into()));
             b.s.begin_judging();
-            assert_eq!(b.call("turn/start").to_string().contains("private diary"), shown, "{auto} {approved}");
+            assert_eq!(b.call("turn/start").to_string().contains("private diary"), shown, "{words} {auto} {approved}");
         }
     }
 
