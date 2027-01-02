@@ -1733,6 +1733,34 @@ final class Act {
     }
 
     /// A check: true now or within `timeout`, else the act stops here and says what was there instead.
+    /// Where a text stands that a later step expects to change, as a page that counts draws the number again and its id is gone.
+    private struct Standing { let role: String, path: [String], about: String, after: String, page: String }
+    private var expected: [String: Standing] = [:]
+
+    private func standing(_ at: Int, in entries: [Entry]) -> Standing? {
+        guard case .element(let e)? = entries[at].target, isWeb(e) else { return nil }
+        let place = place(of: e)
+        let after = entries[..<at].last { $0.id != nil && $0.label.contains(where: \.isLetter) }.map { $0.role + $0.label.filter(\.isLetter) } ?? ""
+        return Standing(role: entries[at].role, path: place.path, about: place.about, after: after, page: entries.first { $0.role == "WebArea" }?.label ?? "")
+    }
+
+    func noteExpected(_ steps: [Step]) {
+        guard let entries = mem.latest?.entries else { return }
+        for case .expect(.name(let id), _?, _, _) in steps where Act.isId(id) {
+            if let at = entries.firstIndex(where: { $0.id == id }), ["Text", "StaticText"].contains(entries[at].role) { expected[id] = standing(at, in: entries) }
+        }
+    }
+
+    /// The one text that stands where the expected one stood, with the same words before it.
+    private func successor(_ id: String, in entries: [Entry]) -> Entry? {
+        guard let was = expected[id], case .element(let old)? = mem.targets[id]?.target, isGone(old) else { return nil }
+        let found = entries.indices.filter { i in
+            guard entries[i].role == was.role, let now = standing(i, in: entries) else { return false }
+            return now.path == was.path && now.about == was.about && now.after == was.after && now.page == was.page
+        }
+        return found.count == 1 ? entries[found[0]] : nil
+    }
+
     private func expect(_ ref: Ref, _ value: Any?, gone: Bool, timeout: Double) throws {
         guard case .name(let name) = ref else { throw CUError("expect takes an id, a label or text") }
         guard let value else { return try waitFor(name, gone: gone, timeout: timeout) }
@@ -1744,6 +1772,7 @@ final class Act {
             let entries = read().entries
             several = []
             var entry = entries.first { $0.id == name }
+            if entry == nil, byId { entry = successor(name, in: entries) }
             if entry == nil, !byId { switch Act.match(name, in: entries) { case .one(let e): entry = e; case .many(let all): several = all; case .none: break } }
             if let entry, entry.target != nil {
                 found = true

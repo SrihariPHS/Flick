@@ -200,6 +200,7 @@ private func act(_ app: NSRunningApplication, _ steps: [Step], _ args: [String: 
     let run = Act(app, before: before)
     run.behind = args["quiet"] as? Bool ?? false
     run.asked = args["asked"] as? Double
+    run.noteExpected(steps)
     var done: [String] = []
     var failure = "", fresh: String?
     let host = Session.current.host

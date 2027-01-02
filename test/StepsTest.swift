@@ -138,7 +138,9 @@ final class Run {
         Session.current.host = try! Host(["cu": meta])
         error = ""; held = ""
         do {
-            for s in steps { try act.run(try Step(s)); Session.current.host!.ran += 1 }
+            let steps = try steps.map { try Step($0) }
+            act.noteExpected(steps)
+            for s in steps { try act.run(s); Session.current.host!.ran += 1 }
         } catch let e as NeedsYes { held = e.label } catch let e { error = "\(e)" }
         act.leave()
         return error.isEmpty && held.isEmpty
@@ -390,6 +392,22 @@ func cells() {
     check("cell: a drawn grid cell with no field is still refused", s.error == "value not settable; try click + type", s.error)
 }
 
+/// The number beside a button, drawn again by every press. It is the expected one only in its own place.
+func counted() {
+    for (name, then, want) in [
+        ("the number drawn in its place", { _ in }, true),
+        ("another product stands there", { $0.words = "Coffee" }, false),
+        ("the number stays wrong", { $0.count += 5 }, false),
+    ] as [(String, (Basket) -> Void, Bool)] {
+        let b = Basket()
+        b.name = "One less"
+        b.then = then
+        let r = Run { b.draw(); $0.add(El("List", "", [b.list])); $0.add(El("StaticText", "1")) }
+        let ok = r.go([["click": r.id("One less")], ["expect": r.id("3"), "value": "2", "timeout": 0.2]])
+        check("expect: \(name)", ok == want && b.presses.count == 1, "\(r.error) \(b.count)")
+    }
+}
+
 /// Last, as a stopped run stays stopped.
 func stopped() {
     let b = Basket()
@@ -407,7 +425,7 @@ enum StepsTest {
         try session.use {
             session.begin("run")
             defer { session.end() }
-            popups(); try toggled(); cells(); repeats(); calendar(); moved(); rows(); stopped()
+            popups(); try toggled(); cells(); repeats(); calendar(); counted(); moved(); rows(); stopped()
         }
         print("\(checks - failures)/\(checks) step checks passed")
         exit(failures == 0 ? 0 : 1)
