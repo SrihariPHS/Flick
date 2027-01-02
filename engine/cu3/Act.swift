@@ -608,10 +608,10 @@ final class Act {
     private func isBrowsersForward(_ e: AXUIElement) -> Bool {
         let own = names(e).filter { !$0.isEmpty }
         guard !isWeb(e), own.allSatisfy({ $0 == "Forward" || session.host?.stops($0) != true }), let bar = attrElement(e, kAXParentAttribute) else { return false }
-        let beside = Set(attrList(bar, kAXChildrenAttribute).filter { roleOf($0) == "Button" }.map(nameOf))
-        guard beside.contains("Back"), !beside.isDisjoint(with: ["Reload", "Reload page", "Reload this page"]) else { return false }
-        return beside.isSubset(of: ["Back", "Forward", "Reload", "Reload page", "Reload this page", "Stop", "Home"])
-            || NSRunningApplication(processIdentifier: pid)?.bundleURL.map { NSWorkspace.shared.urlsForApplications(toOpen: URL(string: "https://example.com")!).contains($0) } == true
+        // Between Back and Reload, as no other Forward stands. What else is in the same bar or window says nothing.
+        let buttons = attrList(bar, kAXChildrenAttribute).filter { roleOf($0) == "Button" }
+        guard let at = buttons.firstIndex(where: { same($0, e) }), at > 0, at + 1 < buttons.count else { return false }
+        return nameOf(buttons[at - 1]) == "Back" && ["Reload", "Reload page", "Reload this page", "Stop"].contains(nameOf(buttons[at + 1]))
     }
 
     /// Type text in which a line end, a tab or a space could press something: those one at a time, each looked at first.

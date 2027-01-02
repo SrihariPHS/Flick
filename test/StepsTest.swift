@@ -480,6 +480,7 @@ func others() throws {
     x.0.remove(); y.0.replace(with: z.0); page.add(w.0); q.act.read()
     check("rows: two alike, one gone, one new", !q.go([["set": old + "c1", "value": "90"]]) && z.1.value == "10" && w.1.value == "10", q.error)
     for (what, build, asks) in [("Send beside the page", { outer.add(El("Button", "Send")) }, true), ("the browser's own Forward", { outer.add(El("Group", "", ["Back", "Forward", "Reload page"].map { El("Button", $0) })) }, false),
+                                ("the browser's own Forward in a window with other buttons", { outer.add(El("Group", "", ["Back", "Forward", "Reload page", "close button", ""].map { El("Button", $0) })) }, false),
                                 ("Forward among a mail's buttons", { outer.add(El("Group", "", ["Back", "Reply", "Forward", "Reload"].map { El("Button", $0) })) }, true),
                                 ("Forward with help that says it sends", { let f = El("Button", "Forward"); f.help = "Send message to another recipient"; outer.add(El("Group", "", [El("Button", "Back"), f, El("Button", "Reload")])) }, true),
                                 ("Forward for a message", { outer.add(El("Group", "", ["Reply", "Forward"].map { El("Button", $0) })) }, true)] as [(String, () -> Void, Bool)] {
