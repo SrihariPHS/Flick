@@ -58,20 +58,26 @@ if mayAsk, !CGPreflightScreenCaptureAccess() { _ = CGRequestScreenCaptureAccess(
 
 // An update puts another file in this one's place. macOS then turns away what runs from the old one, which went on asking
 // for the screen for ever, at a sixth of a processor. The next Flick starts the new one.
-// Nobody can reach one whose socket is gone or is another's by now, so that one goes as well.
 let serving = NSLock()
 var callers = 0
+/// Nobody can reach one whose socket is gone or is another's by now, so it goes as soon as its last caller has. macOS tells
+/// programs that take pictures apart by their file: two engines of one file keep throwing each other out, for ever.
+func leaveIfLost() {
+    serving.lock(); defer { serving.unlock() }
+    if callers == 0, let now = socketFile(), now != ownSocket { exit(0) }  // another's socket is left alone
+}
+let folder = open((sockPath as NSString).deletingLastPathComponent, O_EVTONLY)
+let socketFolder = folder < 0 ? nil : DispatchSource.makeFileSystemObjectSource(fileDescriptor: folder, eventMask: [.write, .delete, .rename, .revoke], queue: .global())
+socketFolder?.setEventHandler { leaveIfLost() }
+socketFolder?.resume()
 Thread.detachNewThread {
     func file() -> [Int] { var s = stat(); return stat(Bundle.main.executablePath ?? CommandLine.arguments[0], &s) == 0 ? [Int(s.st_ino), s.st_mtimespec.tv_sec] : [] }
     let mine = file()
     while true {
         sleep(20)
+        leaveIfLost()
         serving.lock()
-        if callers == 0 {
-            let now = socketFile(), lost = now != nil && now != ownSocket
-            if lost { exit(0) }  // and leaves the other one's socket alone
-            if file() != mine { unlink(sockPath); exit(0) }
-        }
+        if callers == 0, file() != mine { unlink(sockPath); exit(0) }
         serving.unlock()
     }
 }
@@ -84,7 +90,7 @@ Thread.detachNewThread {
         number += 1
         let n = number
         serving.lock(); callers += 1; serving.unlock()
-        Thread.detachNewThread { serve(client, n); serving.lock(); callers -= 1; serving.unlock() }
+        Thread.detachNewThread { serve(client, n); serving.lock(); callers -= 1; serving.unlock(); leaveIfLost() }
     }
 }
 
