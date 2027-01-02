@@ -9,7 +9,8 @@ trap 'rm -rf "$work"' EXIT
 sed -e 's/^    private func read(/    private func liveRead(/' -e 's/^    private func followNewWindow() {/    private func followNewWindow() {}\
     private func liveFollow() {/' -e 's/^func waitQuiet(/func liveWaitQuiet(/' engine/cu3/Act.swift > "$work/Act.swift"
 sed -e 's/^func syncEvents(/func liveSyncEvents(/' -e 's/^func post(/func livePost(/' -e 's/^func postKey(/func livePostKey(/' -e 's/^func beforeMenu(/func liveBeforeMenu(/' \
-    -e 's/^func clickAt(/func liveClickAt(/' -e 's/^func pressKey(/func livePressKey(/' engine/cu3/Input.swift > "$work/Input.swift"
+    -e 's/^func clickAt(/func liveClickAt(/' -e 's/^func pressKey(/func livePressKey(/' \
+    -e 's/^func typeKeys(/func liveTypeKeys(/' -e 's/^func typeText(/func liveTypeText(/' engine/cu3/Input.swift > "$work/Input.swift"
 sed 's/^private func assignIds(/func assignIds(/' engine/cu3/Snapshot.swift > "$work/Snapshot.swift"
 sed 's/^func hasQuit(/func liveHasQuit(/' engine/cu3/Support.swift > "$work/Support.swift"
 cat test/StepsTest.swift >> "$work/Act.swift"

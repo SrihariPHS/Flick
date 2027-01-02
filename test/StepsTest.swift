@@ -6,7 +6,7 @@ final class El {
     let element: AXUIElement
     var role: String, label: String, value = "", children: [El] = [], gone = false
     weak var parent: El?
-    var press: (() -> Void)?
+    var press: (() -> Void)?, selected: Bool?
     var area = CGRect(x: 10, y: 10, width: 100, height: 20)
     init(_ role: String, _ label: String = "", value: String = "", _ children: [El] = []) {
         El.next += 1
@@ -27,7 +27,11 @@ final class El {
 }
 
 func AXUIElementCopyAttributeValue(_ e: AXUIElement, _ name: CFString, _ out: UnsafeMutablePointer<CFTypeRef?>) -> AXError {
-    guard let n = El.all[ElementKey(e)] else { return .noValue }
+    guard let n = El.all[ElementKey(e)] else {
+        guard name as String == kAXFocusedUIElementAttribute, let holder else { return .noValue }
+        out.pointee = holder.element
+        return .success
+    }
     if n.gone { return .invalidUIElement }
     var area = n.area
     switch name as String {
@@ -36,6 +40,7 @@ func AXUIElementCopyAttributeValue(_ e: AXUIElement, _ name: CFString, _ out: Un
     case kAXValueAttribute: out.pointee = n.value as CFString
     case kAXEnabledAttribute: out.pointee = kCFBooleanTrue
     case kAXFocusedAttribute: out.pointee = (n.role == "TextField") as CFBoolean
+    case kAXSelectedAttribute: guard let on = n.selected else { return .noValue }; out.pointee = on as CFBoolean
     case kAXWindowAttribute:
         var up = n.parent
         while let p = up, p.role != "Window" { up = p.parent }
@@ -64,7 +69,12 @@ func AXUIElementSetAttributeValue(_ e: AXUIElement, _ name: CFString, _ value: C
 }
 func AXUIElementIsAttributeSettable(_ e: AXUIElement, _ name: CFString, _ out: UnsafeMutablePointer<DarwinBoolean>) -> AXError { out.pointee = false; return .success }
 func AXUIElementSetMessagingTimeout(_ e: AXUIElement, _ seconds: Float) -> AXError { .success }
-func AXUIElementCopyElementAtPosition(_ app: AXUIElement, _ x: Float, _ y: Float, _ out: UnsafeMutablePointer<AXUIElement?>) -> AXError { .noValue }
+func AXUIElementCopyElementAtPosition(_ app: AXUIElement, _ x: Float, _ y: Float, _ out: UnsafeMutablePointer<AXUIElement?>) -> AXError {
+    func under(_ n: El) -> El? { n.children.lazy.compactMap(under).first ?? (n.role == "Cell" && n.area.contains(CGPoint(x: Double(x), y: Double(y))) ? n : nil) }
+    guard let n = under(page) else { return .noValue }
+    out.pointee = n.element
+    return .success
+}
 
 func hasQuit(_ app: NSRunningApplication) -> Bool { false }
 func waitQuiet(_ pid: pid_t, atMost limit: Double) {}
@@ -73,7 +83,10 @@ func beforeMenu() throws {}
 func post(_ event: CGEvent?, _ pid: pid_t) { fatalError("input from a test") }
 func postKey(_ code: CGKeyCode, _ flags: CGEventFlags, _ to: (pid: pid_t, window: UInt32), chars: String? = nil) { fatalError("input from a test") }
 func clickAt(_ p: CGPoint, _ pid: pid_t, right: Bool = false, count: Int = 1, flags: CGEventFlags = []) { fatalError("a click on the screen from a test") }
-@discardableResult func pressKey(_ combo: String, _ pid: pid_t, keys: Bool) throws -> String? { fatalError("a key from a test: \(combo)") }
+@discardableResult func pressKey(_ combo: String, _ pid: pid_t, keys: Bool) throws -> String? { guard let keyboard else { fatalError("a key from a test: \(combo)") }; keyboard(combo); return nil }
+func typeText(_ s: String, _ pid: pid_t, keys: Bool) { typeKeys(s, pid) }
+func typeKeys(_ s: String, _ pid: pid_t) { guard let keyboard else { fatalError("typing from a test") }; s.forEach { keyboard(String($0)) } }
+var keyboard: ((String) -> Void)?, holder: El?
 
 var page = El("WebArea")
 var outer = El("Group")
@@ -343,6 +356,32 @@ func cells() {
     mem.targets["e99"] = Entry(id: "e99", text: "Row", role: "Row", target: .element(field.parent!.parent!.element), cells: [field.parent!.element])
     let ok = r.go([["set": "e99c1", "value": "new"]])
     check("cell: a cell with a field in it takes the field's value", ok && field.value == "new", r.error)
+    for (name, kind, want) in [("fills two", "sheet", ["48", "62.50"]), ("a list of mail gets no keys", "mail", ["", "26.50"]), ("a grid that does nothing gets one key", "deaf", ["", "26.50"])] {
+        var values = ["", "26.50"], chosen = -1, editing: String?, keys: [String] = []
+        let grid = El("Group")
+        func draw() {
+            grid.children.forEach { $0.remove() }
+            for i in 0..<2 {
+                let shown = i == chosen && editing != nil ? editing! + "|" : values[i]
+                let cell = El("Cell", "C\(i + 3), \(shown.isEmpty ? "empty" : shown)")
+                cell.area.origin.y = Double(10 + 40 * i)
+                if kind != "mail" { cell.selected = i == chosen }
+                cell.press = { chosen = i; draw() }
+                grid.add(cell)
+            }
+        }
+        let r = Run { outer.add(El("Button", "Send")); draw(); $0.add(grid) }
+        holder = page
+        keyboard = { k in
+            keys.append(k)
+            if kind == "deaf" { return }
+            if k == "return" { values[chosen] = editing ?? values[chosen]; editing = nil; chosen += 1 } else { editing = (editing ?? "") + k }
+            draw()
+        }
+        let ok = r.go([["set": r.id("C3, empty"), "value": "48"], ["set": r.id("C4, 26.50"), "value": "62.50"]])
+        keyboard = nil; holder = nil
+        check("grid: \(name)", values == want && ok == (kind == "sheet") && keys.count == ["sheet": 9, "mail": 0, "deaf": 1][kind]! && r.held.isEmpty, "\(r.error) \(r.held) \(values) \(keys)")
+    }
     let bare = El("Cell")
     let s = Run { $0.add(bare) }
     mem.targets["e99"] = Entry(id: "e99", text: "Row", role: "Row", target: .element(bare.element), cells: [bare.element])

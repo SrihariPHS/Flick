@@ -38,12 +38,13 @@ final class Host {
 
     /// The name that needs a yes among all the names of one control; a yes for one of them is a yes for the control.
     func minds(_ names: [String]) -> String? {
-        let held = names.filter { l in
-            let s = l.trimmingCharacters(in: .whitespacesAndNewlines)
-            return !s.isEmpty && stopBefore?.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) != nil
-        }
+        let held = names.filter(stops)
         if ran == 0, held.contains(where: allow.contains), allowed == nil || allowed == press { allowed = press; return nil }
         return held.first
+    }
+    func stops(_ name: String) -> Bool {
+        let s = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !s.isEmpty && stopBefore?.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) != nil
     }
     func nextPress() { press += 1 }
 

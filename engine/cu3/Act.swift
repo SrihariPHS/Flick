@@ -583,7 +583,14 @@ final class Act {
         // Chrome's has no identifier, but lies outside the page; "Remove suggestion" in its list is not what Return presses.
         let address = focused.map { attrString($0, kAXIdentifierAttribute) == "WEB_BROWSER_ADDRESS_AND_SEARCH_FIELD" || isChromium(pid) && !isWeb($0) && names($0).contains { $0.hasPrefix("Address and search bar") } } ?? false
         let search = address || role == "SearchField" || focused.flatMap { attrString($0, kAXSubroleAttribute) } == "AXSearchField"
-        if dialog || !naming && !search && !["Outline", "Table", "List", "Row", "Cell", "Browser", "Image"].contains(role) { try askAboutAll(["Button"], in: entries) }
+        if dialog || !naming && !search && !["Outline", "Table", "List", "Row", "Cell", "Browser", "Image"].contains(role) {
+            // The browser's own Forward is not what Return in a page presses.
+            let inPage = !dialog && focused.map(isWeb) == true
+            try askAboutAll(["Button"], in: !inPage ? entries : entries.filter {
+                guard case .element(let e)? = $0.target, let host = session.host, ([$0.label] + names(e)).contains(where: host.stops) else { return false }
+                return isWeb(e)
+            })
+        }
     }
 
     /// Type text in which a line end, a tab or a space could press something: those one at a time, each looked at first.
@@ -1159,6 +1166,7 @@ final class Act {
         }
         let role = roleOf(e), subrole = (attrString(e, kAXSubroleAttribute) ?? "")
         switch role {
+        case "Cell" where !canSet(e, kAXValueAttribute) && isWeb(e): try fillCell(e, "\(value)")
         case "CheckBox", "RadioButton", "Switch", "Toggle":
             let word = "\(value)".lowercased(), on = ["1", "true", "on", "yes", "checked"].contains(word)
             guard on || ["0", "false", "off", "no", "unchecked", ""].contains(word) else { throw CUError("needs true or false") }
@@ -1262,6 +1270,40 @@ final class Act {
             // A box such as the font size shows the new value and applies it only when confirmed.
             if role == "ComboBox", !isWeb(e), !inSheet(e) { _ = perform(e, "AXConfirm") }  // in a dialog that might press its button
         }
+    }
+
+    /// A cell of a spreadsheet that a page draws itself: choose it, type over it, Return. The page draws it again each time, so it is
+    /// known by its place. A list of mail is a grid too, and a letter there is a command: only a cell that says it is the chosen one
+    /// takes keys, and only one that shows the first of them gets the rest.
+    private func fillCell(_ e: AXUIElement, _ s: String) throws {
+        let refused = CUError("value not settable; try click + type")
+        guard let area = frame(e), !area.isEmpty, !s.isEmpty, !s.contains(where: \.isNewline), !s.contains("\t") else { throw refused }
+        func here() -> AXUIElement? {
+            var n = top(at: CGPoint(x: area.midX, y: area.midY))
+            for _ in 0..<6 { guard let x = n else { return nil }; if roleOf(x) == "Cell" { return frame(x) == area ? x : nil }; n = attrElement(x, kAXParentAttribute) }
+            return nil
+        }
+        func words() -> String {
+            guard let cell = here() else { return "" }
+            return ([cell] + attrList(cell, kAXChildrenAttribute)).flatMap { names($0) + [text(attr($0, kAXValueAttribute))] }.joined(separator: "\n")
+        }
+        try askAbout(e)
+        try click(.element(e), right: false, count: 1, mods: [])
+        guard settledFor(0.4, { here().map { attrBool($0, kAXSelectedAttribute) } == true }) else { throw refused }
+        let before = words(), first = String(s.prefix(1))
+        try typeGuarded(first)
+        syncEvents()
+        guard settledFor(0.4, { words() != before || focusedElement(pid).map { textRoles.contains(roleOf($0)) && attrString($0, kAXValueAttribute) == first } == true }) else {
+            throw CUError("the cell did not take what was typed; look before going on")
+        }
+        if s.count > 1 { try typeGuarded(String(s.dropFirst())) }
+        try askBeforeKey("return")
+        try pressKey("return", pid, keys: focus.reaches(pid))
+        syncEvents()
+        if settledFor(0.5, { words().contains(s) && (before.contains(s) || here().map { attrBool($0, kAXSelectedAttribute) } != true) }) { return }
+        let now = words()
+        guard now != before else { throw CUError("the cell did not keep the value; look before going on") }
+        notes.append("the cell now reads \"\(clip(now.split(separator: "\n").first.map(String.init) ?? "", 60))\"")
     }
 
     /// Rename a row in place, as a person does: select it, Return, type, Return. Its value can also be set directly, but
