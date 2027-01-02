@@ -97,7 +97,7 @@ print("Cold reads require a direct named question and an authorized, unambiguous
 // or competing apps, and no private, delegated or background reads.
 func actionLookup(_ words: String, _ more: [String: Any] = [:], extended: Bool = false) -> Bool {
     let q: [String: Any] = ["direct": true, "text": words, "utterance": words,
-                            "applications": ["sample reader": "test.reader", "reader": "test.reader"]]
+                            "focus": "Sample Reader", "applications": ["sample reader": "test.reader", "reader": "test.reader"]]
     guard case .state(123, false)? = FirstRead.requested(q.merging(more) { $1 }, extended: extended, resolve: { name, bundle in
         name == "Sample Reader" && bundle == "test.reader" ? 123 : nil
     }) else { return false }
@@ -238,3 +238,13 @@ precondition(checkLookup("In Sample Reader, am I free on Friday?", extended: tru
 precondition(checkLookup("In Sample Reader, have I got any reminders?", extended: true))
 precondition(!checkLookup("In Sample Reader, am I free if I cancel?", extended: true))
 print("Direct named requests include additional verbs. Corrections, access limits and deferred work still fall back.")
+
+let reason = "In Sample Reader, the print is tiny, please increase text size"
+precondition(!actionLookup(reason))
+precondition(!actionLookup(reason, ["focus": "Other Reader"], extended: true))
+precondition(actionLookup(reason, extended: true), reason)
+for phrase in ["I was told, increase text size", "the print is tiny, maybe increase text size",
+               "the print is tiny, increase text size if needed", "the article says, increase text size",
+               "the print is tiny, increase text size, actually leave it"] {
+    precondition(!actionLookup("In Sample Reader, " + phrase, extended: true), phrase)
+}

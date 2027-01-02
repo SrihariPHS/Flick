@@ -31,6 +31,17 @@ enum FirstRead {
             // A named app is not enough when the user corrected, deferred
             // or qualified the request. Approval remains a separate step.
             guard words.range(of: #"(?i)\b(?:no|background|behind|focus|front|wait|stop|forget|correction|scratch|tomorrow|while i|tell me how|how to|how do i)\b"#, options: .regularExpression) == nil else { return nil }
+        }
+        if let direct = named(words, extended: extended, names: names, resolve: resolve) { return direct }
+        guard extended, let focus = q["focus"] as? String,
+              let match = words.prefixMatch(of: #/(?i)^(?:please )?in ([\w .+-]{1,48}), +([\w ’'-]{3,120}), +/#),
+              match.1.lowercased() == focus.lowercased(),
+              match.2.range(of: #"(?i)\b(?:told|says?|said|reads?|wrote|asked|maybe|might|perhaps|quote|example|imagine|suppose|should|would|could|may|then)\b"#, options: .regularExpression) == nil else { return nil }
+        return named("In \(match.1), " + words[match.range.upperBound...], extended: true, names: names, resolve: resolve)
+    }
+
+    private static func named(_ words: String, extended: Bool, names: [String: String], resolve: (String, String) -> pid_t?) -> FirstRead? {
+        if extended {
             if let match = words.prefixMatch(of: #/(?i)^(?:please )?in ([\w .+-]{1,48}?),? +(?:(?:can|could|would) you )?(?:please )?(?:(am i|have i|do i|is there|are there|who(?:['’]?s)?|where(?:['’]?s)?)|activate|enable|disable|deactivate|toggle|uncheck|press|tap|take|send|order|renew|tell|download|upload|get rid of|stick|wake|call|book|finish|delete|remove|pay|submit|post|publish|pin|archive|restore|mark|clear|create|copy|edit|update|search|navigate|resize|close|mute|unmute|increase|decrease|raise|lower|fix|undo|redo|straighten)\b/#),
                let bundle = names.first(where: { $0.key.lowercased() == match.1.lowercased() })?.value,
                let pid = resolve(String(match.1), bundle) {
