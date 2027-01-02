@@ -403,7 +403,10 @@ pub fn run(startup: bool, ask: Ask) -> i32 {
         with(|a| a.start(startup, ask));
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
-            let _ = TranslateMessage(&msg);
+            // Activating a button can return focus to the editor before a queued WM_CHAR arrives.
+            let button_space = msg.hwnd == pill_hwnd && msg.message == WM_KEYDOWN && msg.wParam.0 == VK_SPACE.0 as usize
+                && with(|a| a.pill.focused().is_some()) == Some(true);
+            if !button_space { let _ = TranslateMessage(&msg); }
             DispatchMessageW(&msg);
         }
         with(|a| a.shutdown());
@@ -2482,7 +2485,7 @@ impl App {
         let reply_limit = ((wa.bottom - wa.top) as f32 * 0.4).max(160.0 * s).min(420.0 * s);
         let mut look = pill::Look { st: &self.st, th: &theme, ed: &self.ed, hover: self.pill.hover, pressed: self.pill.pressed, focus: self.pill.focused(),
             writing: self.writing(), caret_on: self.caret_on, scroll: self.scroll, reply_scroll: self.reply_scroll, reply_limit,
-            controls: self.pill_over || self.pill.keyboard, show_words: self.settings.show_words };
+            controls: self.pill_over || self.pill.keyboard, editor_below: false, show_words: self.settings.show_words };
         let dw = self.gfx.dwrite.clone();
         let measure = Painter { dc: None, dw: &dw, s };
         let mut hits = vec![];
@@ -2512,6 +2515,11 @@ impl App {
             self.dock = None;
             self.pill_origin(w, h, wa)
         };
+        if self.st.working() && self.st.typing() {
+            // A docked or manually placed pill can grow down instead of up.
+            let compact = (pill::ROW * s).ceil() as i32 + margin * 2;
+            look.editor_below = self.pill_origin(w, compact, wa).1 == y;
+        }
         let to = RECT { left: x, top: y, right: x + w, bottom: y + h };
         if self.prefs.shown && !still && self.drag.is_none() {
             // A reply or a question may have grown into Settings since it opened.

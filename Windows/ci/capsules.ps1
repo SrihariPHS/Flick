@@ -10,6 +10,20 @@ function Capsule([string]$state, [int]$delay = 420) {
     $g = [System.Drawing.Graphics]::FromImage($bmp)
     $g.CopyFromScreen($x, $y, 0, 0, $bmp.Size)
     $bmp.Save((Join-Path $Out "pill-$theme-$scale-$state.png"), [System.Drawing.Imaging.ImageFormat]::Png)
+    if ($state -in 'working','controls') {
+        # Sample inside the letters, clear of the dots, rim and leftmost button.
+        # The automation title alone stays correct even if nothing was painted.
+        $lo = 1.0; $hi = 0.0
+        $left = $box[0] - $x; $top = $box[1] - $y
+        for ($dx = [int](35*$s); $dx -lt 73*$s; $dx++) {
+            for ($dy = [int](7*$s); $dy -lt 25*$s; $dy++) {
+                $light = $bmp.GetPixel(($left+$dx), ($top+$dy)).GetBrightness()
+                $lo = [Math]::Min($lo, [double]$light)
+                $hi = [Math]::Max($hi, [double]$light)
+            }
+        }
+        Check (($hi - $lo) -gt 0.22) "task label has visible ink ($state $theme $scale%)"
+    }
     $g.Dispose(); $bmp.Dispose()
 }
 $script:top = $false
@@ -55,6 +69,7 @@ foreach ($scale in 100,150) {
         if ($stop) {
             [In]::Move($stop.x,$stop.y)
             Capsule 'controls'
+            Check ($null -ne (Hit 'pill' 'Pause' 2)) "the other controls appeared ($theme $scale%)"
             $over = Hit 'pill' 'Stop' 2
             Check ($stop.x -eq $over.x -and $stop.y -eq $over.y) "Stop stays put ($theme $scale%)"
             Mark; [In]::Click($stop.x,$stop.y)

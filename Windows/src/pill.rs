@@ -45,6 +45,8 @@ pub struct Look<'a> {
     /// The tallest a reply may be, in pixels.
     pub reply_limit: f32,
     pub controls: bool,
+    /// The top edge stays put when the correction field opens.
+    pub editor_below: bool,
     pub show_words: bool,
 }
 
@@ -191,6 +193,9 @@ pub fn pill(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>, field:
         let least = if st.call { 168. } else { WIDTH };
         if words.contains('\n') || words.len() > 160 { WIDE * s }
         else { (p.measure(words, text_font(), TEXT, DWRITE_FONT_WEIGHT_NORMAL) + 30. * s).ceil().clamp(least * s, WIDE * s) }
+    } else if st.working() && st.access.is_none() {
+        // A correction wraps in its own row. Typing never moves Stop sideways.
+        (if st.call { WIDE } else { WIDTH }) * s
     } else if st.access.is_some() || reads || speaking || st.asks_more() {
         WIDE * s
     } else if st.typing() && !st.draft.is_empty() {
@@ -319,21 +324,60 @@ pub fn pill(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>, field:
     }
     if y > oy { p.line(ox + 14. * s, y, ox + w - 14. * s, y, th.stroke, s); }
 
+    // On a compact row the title takes priority over the moving dots. A working
+    // call reserves the wider row from the outset for Mute and End call.
+    let title = |field: &mut Field, y: f32, free: f32| {
+        let dots = if st.working() { free >= (33. + 54.) * s } else { st.preparing };
+        if dots { field.live = Some(Live::Dots(ox + 18. * s, y + ROW * s / 2.)); }
+        let left = if dots { 33. } else { 13. } * s;
+        if free - left >= 54. * s {
+            let title = if !st.added.is_empty() { st.added.clone() } else { st.pill_title() };
+            let width = free - left - 4. * s;
+            if st.working() && width < 100. * s {
+                // Two short lines fit beside all five controls, even for “Still
+                // thinking…”. Keep the usual ellipsis if both lines fill up.
+                if let Some(t) = p.layout(&title, text_font(), 12., DWRITE_FONT_WEIGHT_MEDIUM, width, 1, false) {
+                    unsafe {
+                        let _ = t.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+                        let _ = t.SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, 15. * s, 12. * s);
+                        let _ = t.SetMaxHeight(ROW * s);
+                        let _ = t.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                    }
+                    p.draw_layout(&t, ox + left, y, ink);
+                    return;
+                }
+            }
+            p.text(&title, text_font(), 13., DWRITE_FONT_WEIGHT_MEDIUM, rect(ox + left, y, width, ROW * s), ink, Align::Left);
+        }
+    };
+
     if st.typing() {
+        // Keep the busy row on the anchored edge. The editor gets a separate
+        // line so even an attachment-only correction has room for both buttons.
+        let above = st.working() && l.editor_below;
+        let top = y;
+        if above { y += ROW * s; }
         y = extras(p, l, ox, y, hits, quiet, &key, w);
-        let bottom = typing(p, l, ox, y, hits, field, quiet, w);
-        let at = bottom - ROW * s;
+        y = typing(p, l, ox, y, hits, field, quiet, w);
+        let at = if above { top } else if st.working() { y } else { y - ROW * s };
         let send = !st.draft.trim().is_empty() || !st.attachment.is_empty();
-        let main = if send { Act::Send } else if st.working() { Act::Stop } else if st.call { Act::EndCall } else if st.paused { Act::Resume } else { Act::Talk };
-        control(hits, main, 0, at);
+        let main = if st.working() { Act::Stop } else if send { Act::Send } else if st.call { Act::EndCall } else if st.paused { Act::Resume } else { Act::Talk };
+        let mut keys = Vec::with_capacity(5);
+        keys.push(main);
+        if st.working() && send { keys.push(Act::Send); }
         if extras_on {
-            control(hits, Act::Close, 1, at);
-            control(hits, Act::Add, 2, at);
+            keys.extend([Act::Close, Act::Add]);
             if st.draft.is_empty() {
-                control(hits, if !st.words().is_empty() && !st.simply_done() { Act::Fold } else { Act::Menu }, 3, at);
+                keys.push(if !st.words().is_empty() && !st.simply_done() { Act::Fold } else { Act::Menu });
             }
         }
-        y = bottom;
+        if st.working() {
+            let line = if above { top + ROW * s } else { y };
+            p.line(ox + 14. * s, line, ox + w - 14. * s, line, th.stroke, s);
+            title(field, at, button(keys.len()-1, at).left - ox);
+            if !above { y += ROW * s; }
+        }
+        for (i, a) in keys.into_iter().enumerate() { control(hits, a, i, at); }
     } else {
         if st.asks_more() { y = extras(p, l, ox, y, hits, quiet, &key, w); }
         let cy = y + ROW * s / 2.;
@@ -363,12 +407,7 @@ pub fn pill(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>, field:
                 field.live = Some(Live::Bars(ox + free / 2., cy, if st.muted { quiet } else { th.signal }));
             }
         } else {
-            if st.working() || st.preparing { field.live = Some(Live::Dots(ox + 18. * s, cy)); }
-            let left = if field.live.is_some() { 33. } else { 13. } * s;
-            if free - left >= 54. * s {
-                let title = if !st.added.is_empty() { st.added.clone() } else { st.pill_title() };
-                p.text(&title, text_font(), 13., DWRITE_FONT_WEIGHT_MEDIUM, rect(ox+left, y, free-left-4.*s, ROW*s), ink, Align::Left);
-            }
+            title(field, y, free);
         }
         for (i, a) in keys.into_iter().enumerate() { control(hits, a, i, y); }
         y += ROW * s;
@@ -408,7 +447,7 @@ fn extras(p: &Painter, l: &Look, ox: f32, y: f32, hits: &mut Vec<Hit>, quiet: Rg
             if !on {
                 continue;
             }
-            let tw = p.measure(text, text_font(), 12.0, med).min(150.0 * s);
+            let tw = p.measure(text, text_font(), 12.0, med).min(150.0 * s).min(w - 82. * s);
             if x + tw + 70.0 * s > ox + w { x = ox + 12.0 * s; y += 32.0 * s; }
             let r = rect(x, y, tw + 58.0 * s, 28.0 * s);
             p.fill_round(r, 9.0 * s, th.text.alpha(0.08));
@@ -461,7 +500,7 @@ fn typing(p: &Painter, l: &Look, ox: f32, y: f32, hits: &mut Vec<Hit>, field: &m
     let line = LINE * s;
     let fx = ox + 14. * s;
     // Leave room for the hover buttons from the start so lines never rewrap on hover.
-    let fw = w - 100. * s;
+    let fw = w - if st.working() { 28. } else { 100. } * s;
     let lay = p.layout(if text.is_empty() { " " } else { &text }, text_font(), TEXT, DWRITE_FONT_WEIGHT_NORMAL, fw, 0, false);
     let content_h = lay.as_ref().map_or(line, |t| Painter::text_size(t).1).max(line);
     let fh = content_h.min(line * 6.0);
@@ -476,7 +515,7 @@ fn typing(p: &Painter, l: &Look, ox: f32, y: f32, hits: &mut Vec<Hit>, field: &m
     hits.push(Hit { act: Act::Composer, r: rect(ox, y, w - 32.*s, row_h), tip: String::new(), enabled: true });
     hits.push(Hit { act: Act::Field, r: rect(fx - 2.*s, y, fw + 6.*s, row_h), tip: placeholder(st).into(), enabled: true });
     if text.is_empty() {
-        let free = w - if l.controls { 126. } else { 48. } * s;
+        let free = w - if st.working() { 28. } else if l.controls { 126. } else { 48. } * s;
         p.text(placeholder(st), text_font(), TEXT, DWRITE_FONT_WEIGHT_MEDIUM, rect(fx, fy, free, line), quiet, Align::Left);
     }
     if let Some(t) = &lay {

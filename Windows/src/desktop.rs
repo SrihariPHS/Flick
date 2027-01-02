@@ -1988,14 +1988,17 @@ unsafe fn enter_text(e: &IUIAutomationElement, text: &str) -> bool {
 }
 
 /// Gives a control its value the way that kind of control takes one. None: it is a plain text field.
-unsafe fn set_value(uia: &Uia, w: &Window, n: &Node, value: &Value) -> Option<Result<String, String>> {
+unsafe fn set_value(uia: &Uia, w: &Window, n: &Node, value: &Value, confirmed_box: &mut Option<bool>) -> Option<Result<String, String>> {
     let said = |v: &str| Ok(format!("set {} \"{}\" to {}", n.role, n.name, clean(v, 60)));
     if matches!(n.role, "CheckBox" | "RadioButton" | "Button") {
         if let Some(p) = pattern::<IUIAutomationTogglePattern>(&n.el, UIA_TogglePatternId) {
             let Some(on) = as_switch(value) else { return Some(Err(format!("{} \"{}\" takes true or false", n.role, n.name))) };
             for _ in 0..3 {
                 if stopped() { return Some(Err(STOPPED.into())); }
-                if p.CurrentToggleState().is_ok_and(|s| (s == ToggleState_On) == on && s != ToggleState_Indeterminate) { return Some(said(if on { "on" } else { "off" })); }
+                if p.CurrentToggleState().is_ok_and(|s| (s == ToggleState_On) == on && s != ToggleState_Indeterminate) {
+                    *confirmed_box = (n.role == "CheckBox").then_some(on);
+                    return Some(said(if on { "on" } else { "off" }));
+                }
                 // The usual way brings some older apps to the front. Telling its window directly doesn't.
                 let was = p.CurrentToggleState().ok();
                 if told(n) {
@@ -2353,6 +2356,9 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
     let before_windows = window_list(w.pid);
     aim(app, &w);
     let mut did = vec![];
+    // In a batch of checkbox settings, the last requested state for each box must still hold at the end.
+    let mut boxes = HashMap::new();
+    let mut only_boxes = true;
     // The box has said that it took the last thing typed.
     let sure = std::cell::Cell::new(false);
     // Text put by hand into something that can't say what it holds.
@@ -2380,6 +2386,7 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
         }
         if behind && !here() { guard.borrow_mut().get_or_insert_with(|| crate::hands::guard(place.root, w.pid, j.yielded.clone())); }
         let at = Finder { uia, window: &w, ids, start: &before_view, ran: i, agreed: args["_agreed"].as_bool() == Some(true) };
+        let mut confirmed_box = None;
         let mut run = |background: bool| -> Result<String, String> { unsafe {
             // They can have gone to another window while a control was looked for, or its app was busy.
             let still = || if stopped() { Err(STOPPED.to_string()) } else if background || here() { Ok(()) } else { Err(format!("nothing more was done, as this needs {IN_FRONT}")) };
@@ -2438,7 +2445,10 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
                     let new = crate::files::rename(w.hwnd, &w.title, &n.name, &as_text(&step["value"]))?;
                     return Ok(format!("renamed \"{}\" to \"{new}\"", n.name));
                 }
-                if let Some(done) = set_value(uia, &w, n, &step["value"]) {
+                if let Some(done) = set_value(uia, &w, n, &step["value"], &mut confirmed_box) {
+                    if let Some(on) = confirmed_box {
+                        boxes.insert(n.id, (n.name.clone(), if on { "on" } else { "off" }));
+                    }
                     labels.push((n.role.to_string(), n.name.clone()));
                     return done;
                 }
@@ -2668,6 +2678,14 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
                 break;
             }
         }
+        // Between foreground settings the checkbox has already reported its new state.
+        // Keep the usual focus recovery behind other windows and after the last step.
+        only_boxes &= confirmed_box.is_some();
+        if confirmed_box.is_some() && !behind && !background && !browser(&w.exe) && place.has(theirs) && here()
+            && steps.get(i + 1).is_some_and(|s| s.get("set").is_some() && s["value"].is_boolean()) {
+            repay(&owed, &give_back, &place);
+            continue;
+        }
         // Some apps come to the front by themselves when one of their controls is used. Yours goes straight back there.
         let end = Instant::now() + Duration::from_millis(40);
         loop {
@@ -2708,6 +2726,19 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
             }
         }
         lost = !failed && !sure.get() && after.as_ref().is_ok_and(|v| !landed(&all, &before_view, v));
+    }
+    // A later setting or the app itself can undo an earlier one. Reuse the settled view.
+    if !failed && only_boxes && !boxes.is_empty() {
+        let form = after.as_ref().ok().filter(|v| v.window.hwnd == w.hwnd);
+        for (id, (name, state)) in boxes {
+            let confirmed = form.is_some_and(|v| v.nodes.iter().any(|n|
+                n.id == id && n.role == "CheckBox" && n.name == name && n.flags.contains(&state)));
+            if !confirmed {
+                failed = true;
+                did.push(format!("final check failed: couldn't confirm CheckBox \"{name}\" is {state}. Read the form before continuing. Do not repeat completed steps."));
+                break;
+            }
+        }
     }
     // What changed, measured here rather than claimed by anyone.
     let mut out = format!("did: {}\n", did.join("; "));
