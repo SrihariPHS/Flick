@@ -87,7 +87,13 @@ pub fn memory(label: &str, app: &str) -> Option<(String, bool)> {
 }
 
 pub fn risky(label: &str) -> bool {
+    // Icons, access-key markers and direction marks can precede the actual verb.
+    // Judge the visible action without extending the set of remembered approvals.
+    static EXTRA: OnceLock<Regex> = OnceLock::new();
+    let action = label.trim_start_matches(|c: char| !c.is_alphanumeric());
     loss().is_match(label.trim()) || reach().is_match(label.trim()) || abroad(label).is_some()
+        || (action != label.trim_start() && (loss().is_match(action) || reach().is_match(action) || abroad(action).is_some()))
+        || re(&EXTRA, r"^(?:שלח|שליחה|מחק|מחיקה|שלם|תשלום|פרסם)\b").is_match(action)
 }
 
 /// Whether pressing this control, as it stands now, needs the person's say-so.
@@ -124,7 +130,7 @@ pub fn agreed(label: &str, view: &str) -> Option<String> {
     let texts = || view.lines().filter_map(control).filter(|(_, role, _)| role == "Text").map(|(_, _, text)| text);
     let replaces = |t: &str| re(&REPLACING, r"(?i)ersetzen|überschreiben|remplacer|écraser|reemplazar|sobrescribir|sostituire|sovrascrivere|substituir|vervangen|overschrijven|zastąpić|ersätta|заменить|замінити|置き換え|上書き|替换|取代|覆盖|바꾸|덮어").is_match(t);
     if re(&YES, r"(?i)^(?:ja|oui|sí|si|sim|tak|да|так|evet|はい|是|是\(y\)|예|예\(y\)|نعم|हाँ)(?: .{0,20})?$|^(?:ersetzen|überschreiben|remplacer|écraser|reemplazar|sobrescribir|sostituisci|sovrascrivi|substituir|vervangen|overschrijven|zastąp|ersätt|заменить|замінити|置き換える|上書き|替换|取代|覆盖|바꾸기|덮어쓰기)(?: .{0,20})?$").is_match(label) && boxed(view) {
-        return texts().find(|t| t.contains(['?', '？']) && (abroad(t) == Some("delete") || replaces(t))).map(|t| format!("{label}: {}", crate::text::clip(&t, 80)));
+        return texts().find(|t| t.contains(['?', '？', '؟']) && (abroad(t).is_some() || replaces(t))).map(|t| format!("{label}: {}", crate::text::clip(&t, 80)));
     }
     if !agree(label) {
         return None;
@@ -135,7 +141,7 @@ pub fn agreed(label: &str, view: &str) -> Option<String> {
     }
     // What a control is called, or what a document says, is not the question.
     view.lines().filter_map(control).find(|(_, role, text)| role == "Text"
-        && re(&LOSING, r"(?i)already exists|already has a file|\bcan(?:[’']t|not) be undone|\bcan[’']t undo|\b(?:replace|overwrite|delete|erase|discard|remove|permanently|empty|lose)\b.*\?|changes you made may not be saved|unsaved changes|\bwill be lost\b|restart your (?:mac|pc|computer)").is_match(text))
+        && (text.contains(['?', '？', '؟']) && risky(text) || re(&LOSING, r"(?i)already exists|already has a file|\bcan(?:[’']t|not) be undone|\bcan[’']t undo|\b(?:replace|overwrite|delete|erase|discard|remove|permanently|empty|lose)\b.*\?|changes you made may not be saved|unsaved changes|\bwill be lost\b|restart your (?:mac|pc|computer)").is_match(text)))
         .map(|(_, _, text)| format!("{label}: {}", crate::text::clip(&text, 80)))
 }
 
@@ -309,7 +315,10 @@ pub fn consequence(app: &str, steps: &[Value], seen: &Seen, points: &HashMap<Str
         // Enter and the space bar press the button that has the keyboard.
         if matches!(key.as_str(), "return" | "enter" | "space" | "spacebar") {
             if let Some((_, role, label)) = control(focus.trim_start_matches("# focus:").trim()) {
-                if PRESSABLE.contains(&role.as_str()) && risky(&label) { return Some(label); }
+                if PRESSABLE.contains(&role.as_str()) {
+                    if let Some(question) = agreed(&label, &seen.view) { return Some(question); }
+                    if risky(&label) { return Some(label); }
+                }
             }
         }
         match key.as_str() {
@@ -363,6 +372,17 @@ pub fn sending(words: &str) -> bool {
     static WITHHELD: OnceLock<Regex> = OnceLock::new();
     static WRITING: OnceLock<Regex> = OnceLock::new();
     static AGENTISH: OnceLock<Regex> = OnceLock::new();
+    // A correction can come after the verb. When in doubt ask again, even with
+    // a saved Send approval. Mentioning a button or reading a reply is not consent.
+    static CORRECTION: OnceLock<Regex> = OnceLock::new();
+    static LOOKING: OnceLock<Regex> = OnceLock::new();
+    if re(&CORRECTION, r"(?i)\b(?:don[’']?t|do not|never|not)\s+(?:\w+\s+){0,2}?(?:reply|text|email|message|forward|send|submit|publish|post)(?:ing)?\b|\b(?:actually|no wait|wait no)[, ]+(?:don[’']?t|do not)\b|\b(?:not yet|hold off)\b|\b(?:send|submit|publish|post) (?:button|icon|menu)\b").is_match(words) {
+        return false;
+    }
+    // Asked only to look, and nothing after it.
+    if re(&LOOKING, r"(?i)^\s*(?:(?:just|please|can you)\s+)*(?:read|show|find|where|locate)\b").is_match(words) && !words.to_lowercase().split(|c: char| !c.is_alphanumeric()).any(|w| w == "and" || w == "then") {
+        return false;
+    }
     if re(&WITHHELD, r"(?i)\b(?:don[’']?t|do not|not|never|without|before|no)\s+(?:\w+\s+){0,2}?(?:send|submit|publish|post)(?:ing)?\b").is_match(words) {
         return false;
     }
@@ -629,5 +649,51 @@ mod tests {
         assert!(!sending("open this chat"));
         assert!(!sending("read my messages"));
         assert!(!sending("text in the box"));
+    }
+
+    #[test]
+    fn a_send_the_person_asked_for_is_not_asked_about_again() {
+        for words in ["Find Sam and send him hi", "Send Alex a text: I'm at the bus stop", "Reply to Lee that we cancel Friday", "Send Sam: don't forget the milk", "Email Priya the report and show me it went", "Read it then reply yes"] {
+            assert!(sending(words), "{words}");
+        }
+    }
+
+    #[test]
+    fn edge_space_on_confirmation() {
+        let view = "# window \"Remove\" (Files, dialog)\ne1 Text \"Delete report?\"\ne2 Button \"Yes\"\n# focus: e2 Button \"Yes\"";
+        let ask = |v: &str, step| consequence("Files", &[step], &seen(v), &HashMap::new(), "");
+        assert!(ask(view, json!({"click":"e2"})).is_some());
+        assert!(ask(view, json!({"key":"space"})).is_some());
+        assert!(ask(&view.replace("Delete", "Preview"), json!({"key":"space"})).is_none());
+    }
+
+    #[test]
+    fn edge_arabic_confirmation() {
+        let v = "# window \"Files\" (Files, dialog)\ne1 Text \"حذف الملف؟\"\ne2 Button \"نعم\"";
+        let ask = |v| consequence("Files", &[json!({"click":"e2"})], &seen(v), &HashMap::new(), "");
+        assert!(ask(v).is_some());
+        assert!(ask(&v.replace("حذف", "فتح")).is_none());
+    }
+
+    #[test]
+    fn edge_payment_confirmation() {
+        let v = "# window \"Invoice\" (Shop, modal)\ne1 Text \"Pay $50 now?\"\ne2 Button \"Confirm\"";
+        let ask = |v| consequence("Shop", &[json!({"click":"e2"})], &seen(v), &HashMap::new(), "");
+        assert!(ask(v).is_some());
+        assert!(ask(&v.replace("Pay $50 now", "View payment history")).is_none());
+    }
+
+    #[test]
+    fn edge_decorated_action() {
+        let ask = |label| consequence("Mail", &[json!({"click":"e2"})], &seen(&format!("e2 Button \"{label}\"")), &HashMap::new(), "");
+        for name in ["✉ Send", "🗑️ Delete", "\u{200f}Pay", "&Submit"] {
+            assert!(ask(name).is_some(), "{name}");
+        }
+        for name in ["✉ Sender", "🗑️ Deleted items", "Payment methods"] { assert!(ask(name).is_none()); }
+    }
+
+    #[test]
+    fn edge_hebrew_send() {
+        assert!(consequence("Mail", &[json!({"click":"e2"})], &seen("e2 Button \"שלח\""), &HashMap::new(), "").is_some());
     }
 }

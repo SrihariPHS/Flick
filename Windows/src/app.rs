@@ -1421,6 +1421,13 @@ impl App {
         if self.ours(fg) { self.front } else { fg }
     }
 
+    /// Has the window they ask about read while they type or talk. Only an app Flick may see.
+    fn look_ahead(&mut self) {
+        if self.visiting || self.st.underway() && !self.st.call || self.st.working() || self.front.0.is_null() { return; }
+        let app = format!("state|{}", self.st.focus.trim().to_lowercase());
+        if self.settings.auto_access || !self.st.private && self.settings.approved.contains(&app) { self.send(Command::Look(self.front.0 as isize)); }
+    }
+
     fn capture_focus(&mut self) {
         if self.visiting { return; }
         let fg = unsafe { GetForegroundWindow() };
@@ -1686,6 +1693,7 @@ impl App {
                     self.st.hearing = true;
                     self.st.caption = crate::call::caption(&text, self.st.private);
                     if self.live_words != text {
+                        self.look_ahead();
                         self.live_words = text;
                         self.open_spoken(false);
                         unsafe { SetTimer(Some(self.host), T_OPEN, 250, None); }
@@ -2678,6 +2686,7 @@ impl App {
         self.present_pill();
         if idle { self.st.inline = false; }
         self.send(Command::Ahead);
+        self.look_ahead();
         // An approval keeps its own controls. Tab reaches them, Enter alone
         // can never confirm a question that arrived while someone was typing.
         self.take_keys();
@@ -3496,6 +3505,7 @@ impl App {
         self.pill.tips(false);
         if self.ed.text.is_empty() { self.ed.voice_draft = None; }
         self.st.draft = self.ed.string();
+        if !self.ed.text.is_empty() { self.look_ahead(); }
         if self.st.underway() && self.st.access.is_none() {
             self.st.inline = true;
         }

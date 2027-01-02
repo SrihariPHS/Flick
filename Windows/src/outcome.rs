@@ -93,7 +93,7 @@ pub fn proves_itself(native: &str, args: &Value) -> bool {
         "quit_app" => true,
         // Something else may change just then, so a shortcut or a bare place proves nothing. A named control does.
         "act" => args["steps"].as_array().and_then(|s| s.iter().rev().find(|s| s.get("focus").is_none() && s.get("wait").is_none()))
-            .is_some_and(|s| s.get("key").is_none() && !s["click"].is_array() && s.get("drag").is_none()),
+            .is_some_and(|s| s.get("key").is_none() && !["click", "double_click", "right_click"].iter().any(|k| s[*k].is_array()) && s.get("drag").is_none()),
         _ => false,
     }
 }
@@ -442,5 +442,68 @@ pub fn beside<'a>(all: impl Iterator<Item = (u32, (i32, i32, i32), &'a str)>, id
         *other != id && !said.is_empty() && middle >= top && middle < bottom && b - t <= 2 * (bottom - top)
     }).map(|(_, r, said)| (r.0, said)).collect();
     near.sort_unstable();
-    near.into_iter().map(|(_, said)| said.to_string()).collect()
+    // A share done, how long ago, a call's timer: these move by themselves, so they tell no row from another.
+    static TICKS: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let ticks = TICKS.get_or_init(|| regex::Regex::new(r"(?i)\b\d+ ?%|\b(?:just now|\d+ ?(?:s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?|d|days?) ago)\b|^0:[0-5]\d$").unwrap());
+    near.into_iter().map(|(_, said)| ticks.replace_all(said, "~").into_owned()).collect()
+}
+
+/// The first box that no longer holds what it held: "Send" was allowed for that recipient and those words.
+/// `whole`: nothing was left out of `now`, so a box that is missing has gone.
+pub fn rewritten<'a>(asked: &[(&'a str, &str)], now: &[(&str, &str)], whole: bool) -> Option<&'a str> {
+    let held = |all: &[(&str, &str)], name: &str| all.iter().filter(|b| b.0 == name).map(|b| b.1.split_whitespace().collect::<Vec<_>>().join(" ")).collect::<Vec<_>>();
+    asked.iter().map(|b| b.0).find(|name| {
+        let (was, is) = (held(asked, name), held(now, name));
+        was.iter().zip(&is).any(|(a, b)| a != b) || whole && is.len() < was.len()
+    })
+}
+
+/// Whether other items are selected now. Items the earlier read never reached tell nothing.
+pub fn reselected(asked: &[(&str, bool)], now: &[(&str, bool)]) -> bool {
+    let chosen = |all: &[(&str, bool)], name: &str| all.iter().any(|i| i.0 == name && i.1);
+    asked.iter().any(|i| i.1 && !chosen(now, i.0)) || now.iter().any(|i| i.1 && !chosen(asked, i.0) && asked.iter().any(|a| a.0 == i.0))
+}
+
+#[test]
+fn another_selection_is_told_from_a_longer_read() {
+    let asked = [("Draft to Priya", true), ("Tax return", false)];
+    assert!(!reselected(&asked, &asked));
+    assert!(!reselected(&asked, &[("Draft to Priya", true), ("Tax return", false), ("Further down", true)]));
+    assert!(reselected(&asked, &[("Draft to Priya", false), ("Tax return", true)]));
+    assert!(reselected(&asked, &[("Draft to Priya", true), ("Tax return", true)]));
+    assert!(reselected(&asked, &[("Tax return", false)]));
+}
+
+#[test]
+fn a_send_is_for_what_the_boxes_held() {
+    let asked = [("To", "Alice"), ("Message", "On my\r\nway"), ("", "x")];
+    assert_eq!(rewritten(&asked, &[("To", "Alice"), ("Message", "On my\nway "), ("", "x")], true), None);
+    assert_eq!(rewritten(&asked, &[("To", "Bob"), ("Message", "On my way"), ("", "x")], true), Some("To"));
+    assert_eq!(rewritten(&asked, &[("To", "Alice"), ("Message", "No"), ("", "x")], false), Some("Message"));
+    // Past the end of a short read it isn't known to have gone.
+    assert_eq!(rewritten(&asked, &[("To", "Alice")], false), None);
+    assert_eq!(rewritten(&asked, &[("To", "Alice")], true), Some("Message"));
+    assert_eq!(rewritten(&asked[..1], &[("To", "Alice"), ("Cc", "Bob")], true), None);
+}
+
+#[test]
+fn what_ticks_beside_a_control_does_not_make_it_another_row() {
+    let row = |cells: &[&str]| beside(cells.iter().enumerate().map(|(i, s)| (i as u32 + 2, (10 * i as i32, 10, 34), *s)), 1, (0, 10, 34));
+    for (was, now) in [(["Upload", "43 %"], ["Upload", "44 %"]), (["Call", "0:41"], ["Call", "0:42"]), (["Priya", "2 min ago"], ["Priya", "3 min ago"]), (["Sync", "just now"], ["Sync", "1 sec ago"])] {
+        assert_eq!(row(&was), row(&now), "{was:?}");
+    }
+    // Numbers can be all that tells rows apart.
+    for (was, now) in [(["Invoice 1042", "Open"], ["Invoice 1043", "Open"]), (["Alice", "$43"], ["Alice", "$44"]), (["Standup", "10:00"], ["Standup", "11:00"]), (["Alice", "43 %"], ["Bob", "43 %"])] {
+        assert_ne!(row(&was), row(&now), "{was:?}");
+    }
+}
+
+#[test]
+fn edge_context_click_is_not_evidence_of_completion() {
+    use serde_json::json;
+    for k in ["right_click", "double_click"] {
+        let args = json!({"steps":[{(k):[20,45]},{"wait":100}],"last":true});
+        assert!(!proves_itself("act", &args), "{args}");
+    }
+    assert!(proves_itself("act",&json!({"steps":[{"click":"Save"}]})));
 }

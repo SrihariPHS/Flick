@@ -45,7 +45,6 @@ pub struct Look<'a> {
     /// The tallest a reply may be, in pixels.
     pub reply_limit: f32,
     pub controls: bool,
-    /// The top edge stays put when the correction field opens.
     pub editor_below: bool,
     pub show_words: bool,
 }
@@ -334,8 +333,6 @@ pub fn pill(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>, field:
             let title = if !st.added.is_empty() { st.added.clone() } else { st.pill_title() };
             let width = free - left - 4. * s;
             if st.working() && width < 100. * s {
-                // Two short lines fit beside all five controls, even for “Still
-                // thinking…”. Keep the usual ellipsis if both lines fill up.
                 if let Some(t) = p.layout(&title, text_font(), 12., DWRITE_FONT_WEIGHT_MEDIUM, width, 1, false) {
                     unsafe {
                         let _ = t.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
@@ -352,8 +349,6 @@ pub fn pill(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>, field:
     };
 
     if st.typing() {
-        // Keep the busy row on the anchored edge. The editor gets a separate
-        // line so even an attachment-only correction has room for both buttons.
         let above = st.working() && l.editor_below;
         let top = y;
         if above { y += ROW * s; }

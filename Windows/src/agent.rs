@@ -91,6 +91,8 @@ pub enum Command {
     Hearing(bool),
     /// Someone has started to ask for something. What takes a while to start can start now.
     Ahead,
+    /// They are typing or talking over this window, and Flick may see that app.
+    Look(isize),
     Configure { model: String, fast: bool, effort: usize },
     Quit,
 }
@@ -127,9 +129,27 @@ pub enum Input {
     ToolDone { rpc: Value, native: String, result: Value, labels: Vec<(String, String)> },
 }
 
+/// A line for the log on Windows. The shared tests have no log.
+fn note(text: &str) {
+    #[cfg(windows)]
+    crate::util::log(text);
+    #[cfg(not(windows))]
+    let _ = text;
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Glance {
+    pub app: String,
+    pub text: String,
+    /// Small and whole, and of a kind that can be acted on without reading it again.
+    pub fit: bool,
+}
+
 /// Runs PC tools off the session thread and posts `Input::ToolDone` when finished.
 pub trait Tools: Send {
-    fn prepare(&mut self, _window: isize, _asked: u32) -> Option<Receiver<String>> { None }
+    fn prepare(&mut self, _window: isize, _asked: u32) -> Option<Receiver<Glance>> { None }
+    fn look(&self, _window: isize) {}
+    fn adopt(&self) {}
     fn background(&self) {}
     /// The person added something, so a wait ends early.
     fn nudge(&self) {}
@@ -165,9 +185,12 @@ type Shot = ((i32, i32, i32, i32, f64), Value);
 /// picture there is nothing to count from but the screen itself.
 fn place_steps(shot: &Option<Shot>, args: &mut Value) -> Result<(), &'static str> {
     if let Some(a) = args.as_object_mut() { a.remove("_shot"); }
-    let Some((frame, window)) = shot else { return Ok(()) };
     let on = |p: &mut Value| -> Result<bool, &'static str> {
-        let Some([x, y]) = p.as_array().and_then(|p| <[f64; 2]>::try_from(p.iter().filter_map(Value::as_f64).collect::<Vec<_>>()).ok()) else { return Ok(false) };
+        let invalid = "Give exactly two numeric coordinates for each point. Nothing was pressed.";
+        let pair = p.as_array().filter(|a| a.len() == 2).ok_or(invalid)?;
+        let (x, y) = (pair[0].as_f64().ok_or(invalid)?, pair[1].as_f64().ok_or(invalid)?);
+        if [x, y].iter().any(|&n| !n.is_finite() || n < i32::MIN as f64 || n > i32::MAX as f64) { return Err(invalid); }
+        let Some((frame, _)) = shot else { return Ok(false) };
         let (x, y) = image_point(*frame, &json!({"x": x.round() as i64, "y": y.round() as i64})).ok_or("That place is outside the last picture, so nothing was pressed. Places are pixels of it. Take a new screenshot if it has changed.")?;
         *p = json!([x, y]);
         Ok(true)
@@ -175,11 +198,11 @@ fn place_steps(shot: &Option<Shot>, args: &mut Value) -> Result<(), &'static str
     let mut any = false;
     for step in args["steps"].as_array_mut().into_iter().flatten() {
         for how in ["click", "double_click", "right_click"] {
-            if let Some(p) = step.get_mut(how) { any |= on(p)?; }
+            if let Some(p) = step.get_mut(how).filter(|p| p.is_array()) { any |= on(p)?; }
         }
         for p in step.get_mut("drag").and_then(Value::as_array_mut).into_iter().flatten() { any |= on(p)?; }
     }
-    if any { args["_shot"] = window.clone(); }
+    if let Some((_, window)) = shot.as_ref().filter(|_| any) { args["_shot"] = window.clone(); }
     Ok(())
 }
 #[test]
@@ -249,7 +272,8 @@ fn pointing_uses_image_pixels_on_the_correct_display() {
 
 #[derive(Default)]
 struct Job {
-    snapshot: Option<Receiver<String>>,
+    snapshot: Option<Receiver<Glance>>,
+    glanced: Option<Glance>,
     picture: Option<(i32, i32, i32, i32, f64)>,
     request: Request,
     thread: Option<String>,
@@ -635,6 +659,7 @@ impl<W: Write> Session<W> {
             Command::Answer { key, allow } => self.answer(key, allow, false),
             Command::AllowOnce { key } => self.answer(key, true, true),
             Command::Ahead => self.ahead(),
+            Command::Look(window) => if self.job.is_none() { self.tools.look(window); },
             Command::Hearing(on) => {
                 if on { self.ahead(); }
                 self.hearing = on;
@@ -716,10 +741,36 @@ impl<W: Write> Session<W> {
         self.release_held();
     }
 
+    /// What the window in front shows, to send with the request: only with access to that app, and only if it was read
+    /// small and whole. Reading it again would cost the model a turn of its own.
+    fn first_view(&mut self) -> String {
+        let waited = self.clock.asked.map_or(Duration::ZERO, |at| at.elapsed());
+        let Some(job) = &mut self.job else { return String::new() };
+        if job.glanced.is_none() {
+            if let Some(rx) = &job.snapshot { job.glanced = rx.recv_timeout(Duration::from_millis(100).saturating_sub(waited)).ok(); }
+        }
+        let r = &job.request;
+        let app = r.focus.trim().to_lowercase();
+        // Why it was left out is logged, never what it held.
+        let without = |why: &str| { if waited < Duration::from_secs(5) && job.request.initial_window != 0 { note(&format!("first view: left out, {why}")); } String::new() };
+        let Some(g) = &job.glanced else { return without("not read in time") };
+        if r.background || job.used_tools { return without("not a new foreground request"); }
+        if !g.fit { return without("not a small, whole, plain window"); }
+        if app.is_empty() || g.app.trim().to_lowercase() != app { return without("the app in front is not the one read"); }
+        if !(r.auto_access || job.approved.contains(&format!("state|{app}"))) { return without("no access to that app"); }
+        let text = crate::hidden::covered(&g.text);
+        note(&format!("first view: sent, {} characters after {} ms", text.len(), self.clock.asked.map_or(0, |at| at.elapsed().as_millis())));
+        // A press is judged by what the control says, so that has to be known before the model can name one.
+        job.seen.notice(&text);
+        self.tools.adopt();
+        text
+    }
+
     fn begin(&mut self) {
+        let view = self.first_view();
         let Some(job) = &self.job else { return };
         let r = &job.request;
-        let text = prompts::request_prompt(&r.text, &r.focus, r.background, r.voice, &r.history, &given::told(&r.given));
+        let text = prompts::request_prompt(&r.text, &r.focus, r.background, r.voice, &r.history, &given::told(&r.given), &view);
         let with = r.given.clone();
         self.start_turn(text, &with, prompts::turn_schema(), "turn");
     }
@@ -989,23 +1040,23 @@ impl<W: Write> Session<W> {
         }
         let steps = args.get("steps").and_then(|s| s.as_array()).cloned().unwrap_or_default();
         // Name what each screen point would press, so it is judged like any other click.
-        let mut under = Vec::new();
+        let mut under = HashMap::new();
         for step in &steps {
             if let Some(Value::Array(p)) = step.get("click").or_else(|| step.get("double_click")) {
                 if !job.request.background && p.len() == 2 {
                     let (x, y) = (p[0].as_f64().unwrap_or(0.0) as i64, p[1].as_f64().unwrap_or(0.0) as i64);
                     if let Some(found) = self.tools.point(x, y) {
-                        under.push((format!("{x},{y}"), found));
+                        under.insert(format!("{x},{y}"), found);
                     }
                 }
             }
         }
         let Some(job) = &mut self.job else { return };
-        job.points.extend(under);
+        job.points.extend(under.clone());
         let words = job.request.text.clone();
         let mut confirm = None;
         // Only the person's own Allow sets this, further down.
-        if let Some(a) = args.as_object_mut() { a.remove("_agreed"); }
+        if let Some(a) = args.as_object_mut() { a.remove("_agreed"); a.remove("_point"); }
         if native == "act" {
             let n = {
                 let consequential = |s: &Value| safety::consequence(&app, std::slice::from_ref(s), &job.seen, &job.points, &words).is_some();
@@ -1025,8 +1076,20 @@ impl<W: Write> Session<W> {
             }
             // Nothing runs from here on without an Allow, given now or remembered.
             args["_agreed"] = json!(true);
+            // A consequential step runs alone. Bind that point to this lookup,
+            // never to a provider value or a stale hit in job.points.
+            if let Some(p) = steps.first().and_then(|s| s.get("click").or_else(|| s.get("double_click"))).and_then(Value::as_array) {
+                let key = format!("{},{}", p[0].as_f64().unwrap_or_default() as i64, p[1].as_f64().unwrap_or_default() as i64);
+                let Some(hit) = under.get(&key) else {
+                    self.tool_text(&rpc, false, "The control at that point is no longer readable. Nothing was pressed. Look again.");
+                    return;
+                };
+                args["_point"] = json!(hit);
+            }
             let message = crate::hidden::covered(&format!("{} in {}?", crate::text::clip(&safety::named(&label, &job.seen.view), 90), target));
-            let unasked = safety::reach_label(&label) && !safety::sending(&words);
+            // A keyboard send can share the saved Send grant without saying "Send" first.
+            let grant = safety::memory(&label, &app);
+            let unasked = (safety::reach_label(&label) || grant.as_ref().is_some_and(|(_, lasting)| *lasting)) && !safety::sending(&words);
             let step = format!("{native}\n{args}\n{}", job.seen.view);
             if job.allowed_once.contains(&step) {
                 // That exact step already ran on this screen. Never twice.
@@ -1034,7 +1097,7 @@ impl<W: Write> Session<W> {
                 return;
             }
             // Private mode remembers nothing, as on the Mac.
-            let memory = if job.request.private { None } else { safety::memory(&label, &app) };
+            let memory = if job.request.private { None } else { grant };
             if let Some((key, _)) = &memory {
                 // Allowed before for this app. Something the person didn't ask to send still asks.
                 if !unasked && job.approved.iter().any(|s| s == key) {
@@ -1433,8 +1496,9 @@ impl<W: Write> Session<W> {
     fn finish_turn(&mut self) {
         let Some(job) = &mut self.job else { return };
         if let Some(rx) = job.snapshot.take() {
-            if let Ok(before) = rx.try_recv() { job.request.before = crate::hidden::covered(&before); }
+            if let Ok(g) = rx.try_recv() { job.glanced = Some(g); }
         }
+        if let Some(g) = &job.glanced { job.request.before = crate::hidden::covered(&g.text); }
         let turn = match outcome::parse(&job.answer) {
             Ok(t) => t,
             Err(e) => {
@@ -1950,14 +2014,24 @@ mod tests {
 
     /// Keeps what it is asked to run and what it is told, and runs nothing.
     #[derive(Clone, Default)]
-    struct Wire(Arc<Mutex<Vec<u8>>>, Arc<Mutex<Vec<(Value, String, Value)>>>, Arc<Mutex<u32>>);
+    struct Wire(Arc<Mutex<Vec<u8>>>, Arc<Mutex<Vec<(Value, String, Value)>>>, Arc<Mutex<u32>>, Arc<Mutex<Option<Glance>>>, Arc<Mutex<u32>>, Arc<Mutex<Vec<isize>>>);
     impl Write for Wire {
         fn write(&mut self, b: &[u8]) -> std::io::Result<usize> { self.0.lock().unwrap().extend(b); Ok(b.len()) }
         fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
     }
     impl Tools for Wire {
+        fn prepare(&mut self, _: isize, _: u32) -> Option<Receiver<Glance>> {
+            let glance = self.3.lock().unwrap().take()?;
+            let (tx, rx) = channel();
+            let _ = tx.send(glance);
+            Some(rx)
+        }
+        fn adopt(&self) { *self.4.lock().unwrap() += 1; }
+        fn look(&self, window: isize) { self.5.lock().unwrap().push(window); }
         fn run(&self, rpc: Value, native: String, args: Value, _: bool, _: Sender<Input>) { self.1.lock().unwrap().push((rpc, native, args)); }
-        fn point(&self, _: i64, _: i64) -> Option<(String, String)> { None }
+        fn point(&self, x: i64, y: i64) -> Option<(String, String)> {
+            ((x, y) == (30, 40)).then(|| ("Button".into(), "Send".into()))
+        }
         fn ended(&self) { *self.2.lock().unwrap() += 1; }
     }
     struct Bench { s: Session<Wire>, wire: Wire, events: std::sync::mpsc::Receiver<Event>, rpc: u64 }
@@ -1998,6 +2072,55 @@ mod tests {
         fn done(&mut self, rpc: &Value, native: &str, text: &str) {
             self.s.tool_done(rpc.clone(), native.into(), json!({"success": true, "contentItems": [{"type": "inputText", "text": text}]}), vec![]);
         }
+    }
+
+    fn over_notepad(approved: &str, app: &str, fit: bool, background: bool) -> (Bench, String) {
+        let mut b = Bench::new();
+        *b.wire.3.lock().unwrap() = Some(Glance { app: app.into(), fit, text: "# window \"Draft\" (Notepad)\ne7 Button \"Send\"\ne8 Text \"card 4111 1111 1111 1111\"".into() });
+        let mut r = b.ask("send it");
+        (r.auto_access, r.focus, r.initial_window, r.background) = (false, "Notepad".into(), 5, background);
+        if !approved.is_empty() { r.approved = vec![approved.into()]; }
+        b.s.command(Command::Submit(r));
+        let m = b.call("thread/start");
+        b.answer(&m, json!({"thread": {"id": "t1"}}));
+        let m = b.call("turn/start");
+        let said = m["params"]["input"][0]["text"].as_str().unwrap().to_string();
+        b.answer(&m, json!({"turn": {"id": "u1"}}));
+        (b, said)
+    }
+
+    #[test]
+    fn the_first_message_holds_the_window_only_with_access_to_it() {
+        let (b, said) = over_notepad("state|notepad", "Notepad", true, false);
+        assert!(said.contains("e7 Button \"Send\""), "{said}");
+        assert!(said.find("e7 Button").unwrap() < said.find("CURRENT USER REQUEST").unwrap());
+        assert!(!said.contains("4111 1111 1111 1111"), "card numbers are covered");
+        assert_eq!(*b.wire.4.lock().unwrap(), 1, "the worker keeps that read for the ids");
+        for (approved, app, fit, background) in [("", "Notepad", true, false), ("state|paint", "Notepad", true, false), ("state|notepad", "Paint", true, false), ("state|notepad", "Notepad", false, false), ("state|notepad", "Notepad", true, true)] {
+            let (b, said) = over_notepad(approved, app, fit, background);
+            assert!(!said.contains("e7 Button"), "{approved} {app} {fit} {background}");
+            assert_eq!(*b.wire.4.lock().unwrap(), 0);
+        }
+    }
+
+    #[test]
+    fn the_window_is_read_ahead_only_while_nothing_runs() {
+        let mut b = Bench::new();
+        b.s.command(Command::Look(7));
+        assert_eq!(*b.wire.5.lock().unwrap(), vec![7]);
+        assert!(b.sent().is_empty() && b.told().is_empty(), "nothing leaves the PC and nothing shows");
+        b.submit("Open Notepad");
+        b.s.command(Command::Look(8));
+        assert_eq!(*b.wire.5.lock().unwrap(), vec![7]);
+    }
+
+    #[test]
+    fn a_control_known_from_the_first_message_still_asks_before_sending() {
+        let (mut b, _) = over_notepad("state|notepad", "Notepad", true, false);
+        b.s.job.as_mut().unwrap().approved.push("act|notepad".into());
+        b.tool("t1", "act", json!({"app": "Notepad", "steps": [{"click": "e7"}]}));
+        assert!(b.told().iter().any(|e| matches!(e, Event::Ask(a) if a.confirm)), "pressing e7 sends, so it asks");
+        assert!(b.ran().is_empty());
     }
 
     #[test]
@@ -2493,5 +2616,61 @@ mod tests {
             assert_eq!(b.told().iter().filter(|e| matches!(e, Event::Ask(_))).count(), usize::from(!saved));
             assert_eq!(b.ran().len(), usize::from(saved));
         }
+    }
+
+    #[test]
+    fn edge_saved_send_respects_corrections() {
+        for words in ["Don't reply to Lee", "Send the draft, actually don't", "Just show me the Send button", "Don't text Alex", "Don't email Sam", "Never forward this", "Do not submit it", "Read the reply"] {
+            let mut b = Bench::new();
+            let mut r = b.ask(words);
+            r.auto_access = true;
+            r.approved = vec!["allow|send|notepad".into()];
+            b.s.command(Command::Submit(r));
+            b.begun("t1", "u1");
+            b.tool("t1", "act", json!({"app":"Notepad","steps":[{"click":"Send"}]}));
+            assert!(b.ran().is_empty(), "dispatched despite {words:?}");
+            assert!(b.told().iter().any(|e| matches!(e, Event::Ask(a) if a.unasked && !a.lasting)), "{words}");
+        }
+    }
+
+    #[test]
+    fn edge_saved_send_through_enter() {
+        let mut b = Bench::new();
+        let mut r = b.ask("Draft a note, don't send it");
+        r.approved = vec!["allow|send|notepad".into()];
+        b.s.command(Command::Submit(r));
+        b.begun("t1", "u1");
+        let state = b.tool("t1", "state", json!({"app":"Notepad"}));
+        b.done(&state, "state", "# focus: e3 Edit \"Message\"");
+        b.tool("t1", "act", json!({"app":"Notepad","steps":[{"key":"enter"}]}));
+        assert_eq!(b.ran().len(), 1, "expected only the state read, got {:?}", b.ran());
+        assert!(b.told().iter().any(|e| matches!(e, Event::Ask(a) if a.unasked && !a.lasting)));
+    }
+
+    #[test]
+    fn edge_malformed_points_never_become_origin_clicks() {
+        let shot = Some(((-800, 30, 600, 400, 1.5), json!([7, -800, 30, 100, 630])));
+        for s in [json!({"click":[null,50]}), json!({"click":[4,5,6]}), json!({"right_click":[]}), json!({"double_click":["8",9]}), json!({"drag":[[1,2],[null,6]]})] {
+            let mut args = json!({"steps":[s]});
+            assert!(place_steps(&None, &mut args).is_err(), "{args}");
+            assert!(place_steps(&shot, &mut args).is_err(), "{args}");
+        }
+        let mut ok = json!({"steps":[{"click":[2,4]},{"click":"e4"}]});
+        place_steps(&shot, &mut ok).unwrap();
+        assert_eq!(ok["steps"], json!([{"click":[-797,36]},{"click":"e4"}]));
+    }
+
+    #[test]
+    fn edge_point_approval_uses_only_our_own_lookup() {
+        let mut b = Bench::new();
+        b.submit("Click Send");
+        b.begun("t1", "u1");
+        b.tool("t1", "act", json!({"app":"Mail","steps":[{"click":[30,40]}],"_point":["Button","Delete"],"_agreed":true}));
+        assert!(b.ran().is_empty());
+        let key = b.told().into_iter().find_map(|e| match e { Event::Ask(a) if a.confirm => Some(a.key), _ => None }).unwrap();
+        b.s.command(Command::AllowOnce { key });
+        let calls = b.wire.1.lock().unwrap();
+        assert_eq!(calls.len(),1);
+        assert_eq!(calls[0].2["_point"],json!(["Button","Send"]));
     }
 }
