@@ -30,6 +30,9 @@ _ = withUnsafeMutableBytes(of: &addr.sun_path) { strlcpy($0.baseAddress!.assumin
 func atSocket(_ call: (Int32, UnsafePointer<sockaddr>, socklen_t) -> Int32, _ fd: Int32) -> Int32 {
     withUnsafePointer(to: &addr) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { call(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) } }
 }
+// One at a time. Two that started together each took the other's new socket for an old one and removed it, and both stayed.
+let folder = open((sockPath as NSString).deletingLastPathComponent, O_RDONLY | O_CLOEXEC)
+for _ in 0..<400 { if flock(folder, LOCK_EX | LOCK_NB) == 0 || errno != EWOULDBLOCK { break }; usleep(5_000) }
 let server = socket(AF_UNIX, SOCK_STREAM, 0)
 var there = stat()
 if lstat(sockPath, &there) == 0 {
@@ -46,6 +49,7 @@ umask(mask)
 guard bound == 0, listen(server, 32) == 0 else { stop("cannot bind \(sockPath)") }
 func socketFile() -> [UInt64]? { var s = stat(); return lstat(sockPath, &s) == 0 ? [UInt64(s.st_ino), UInt64(s.st_birthtimespec.tv_sec), UInt64(s.st_birthtimespec.tv_nsec)] : errno == ENOENT || errno == ENOTDIR ? [] : nil }
 let ownSocket = socketFile()
+flock(folder, LOCK_UN)
 prepareReading()
 
 // Ask once (shows the system prompt naming CuCore when launched as the app).
@@ -66,7 +70,6 @@ func leaveIfLost() {
     serving.lock(); defer { serving.unlock() }
     if callers == 0, let now = socketFile(), now != ownSocket { exit(0) }  // another's socket is left alone
 }
-let folder = open((sockPath as NSString).deletingLastPathComponent, O_EVTONLY)
 let socketFolder = folder < 0 ? nil : DispatchSource.makeFileSystemObjectSource(fileDescriptor: folder, eventMask: [.write, .delete, .rename, .revoke], queue: .global())
 socketFolder?.setEventHandler { leaveIfLost() }
 socketFolder?.resume()
