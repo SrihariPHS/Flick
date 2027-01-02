@@ -378,7 +378,7 @@ final class Act {
                 throw CUError("\"\(name)\" fits \(all.count) things, use the id of the one you mean: " + choices(all))
             case .none: break
             }
-            Thread.sleep(forTimeInterval: 0.05)
+            napUntilChange(pid, since: mem.latest?.takenAt ?? 0, atMost: 0.05)
         } while CACurrentMediaTime() < stop
         // Drawn without an accessibility element, or scrolled out of view in a long table. Reading the picture takes a
         // quarter of a second, looking through a long table several, so the picture goes first.
@@ -1288,7 +1288,11 @@ final class Act {
                 return try set(field, s)
             }
             if textRoles.contains(role) { try focusField(e) }
-            let done = setAttr(e, kAXValueAttribute, s as CFString) && settled({ attrString(e, kAXValueAttribute) == s })
+            // A field that shows 1000 as $1,000 has taken it: waiting for the bare number and typing it again adds nothing.
+            // One that still reads as before may not have, even if the old text looks alike.
+            let old = attrString(e, kAXValueAttribute)
+            func holds() -> Bool { let now = attrString(e, kAXValueAttribute); return now == s || now != old && now.map { took($0, s) } ?? false }
+            let done = setAttr(e, kAXValueAttribute, s as CFString) && settled(holds)
             if !done {
                 // The app ignores set values: select everything and type over it.
                 guard textRoles.contains(role) else { throw CUError("value not settable; try click + type") }
@@ -1297,7 +1301,7 @@ final class Act {
                 syncEvents()
                 if s.isEmpty { try pressKey("delete", pid, keys: true) } else { try typeOver(s) }
                 syncEvents()
-                if !settled({ attrString(e, kAXValueAttribute) == s }) {
+                if !settled(holds) {
                     guard let raw = attr(e, kAXValueAttribute) else { throw CUError("the field value could not be checked") }
                     let now = text(raw)
                     if subrole == "AXSecureTextField" {
@@ -1457,8 +1461,15 @@ final class Act {
         return (try? goToFolder(file.pathComponents.count > 2 ? "/" : NSHomeDirectory())) != nil && (try? goToFolder(file.path, orFile: true)) != nil
     }
 
-    private func settled(_ ok: () throws -> Bool) rethrows -> Bool {
-        for _ in 0..<20 { if try ok() { return true }; Thread.sleep(forTimeInterval: 0.015) }
+    private func settled(within seconds: Double = 0.3, _ ok: () throws -> Bool) rethrows -> Bool {
+        // Most answers are there within a few milliseconds. As many looks and as long as ever before giving up.
+        let stop = CACurrentMediaTime() + seconds
+        var looks = 0
+        while looks < Int(seconds / 0.015) || CACurrentMediaTime() < stop {
+            if try ok() { return true }
+            looks += 1
+            Thread.sleep(forTimeInterval: min(0.015, 0.002 * Double(looks)))
+        }
         return false
     }
 
@@ -1475,7 +1486,8 @@ final class Act {
         let near = isSlider ? max((hi - lo) * 0.004, 1e-6) : max(abs(want) * 1e-9, 1e-6)
         if isSlider && (want < lo || want > hi) { throw CUError("range is \(lo)..\(hi)") }
         try checkStop()
-        if setAttr(e, kAXValueAttribute, want as CFNumber), settled({ abs(read() - want) <= near }) { return }
+        // A native stepper accepts a value and ignores it. It answers only when it is done with it, so there is little to wait for.
+        if setAttr(e, kAXValueAttribute, want as CFNumber), settled(within: isSlider || isWeb(e) ? 0.3 : 0.09, { abs(read() - want) <= near }) { return }
         // One step up or down shows how far a step goes: if whole steps land on the value, step there.
         func nudge() throws -> Double {
             let was = read()
@@ -1685,7 +1697,8 @@ final class Act {
 
     private func settledFor(_ seconds: Double, _ ok: () -> Bool) -> Bool {
         let stop = CACurrentMediaTime() + seconds
-        repeat { if ok() { return true }; Thread.sleep(forTimeInterval: 0.02) } while CACurrentMediaTime() < stop
+        var pause = 0.003
+        repeat { if ok() { return true }; Thread.sleep(forTimeInterval: pause); pause = min(0.02, pause * 1.6) } while CACurrentMediaTime() < stop
         return false
     }
 
@@ -1846,7 +1859,7 @@ final class Act {
                     if let a = Double(was), let b = Double(want), abs(a - b) < 1e-6 { return }
                 }
             }
-            Thread.sleep(forTimeInterval: 0.05)
+            napUntilChange(pid, since: mem.latest?.takenAt ?? 0, atMost: 0.05, atLeast: 0.015)
         } while CACurrentMediaTime() < stop && !session.isCancelled
         if !several.isEmpty { throw CUError("\"\(name)\" fits \(several.count) things, use the id of the one you mean: " + choices(several)) }
         throw CUError(found ? "expected \(name) to be \"\(want)\" but it is \(was.isEmpty ? "empty" : "\"\(clip(was, 120))\"")" : "expected \(name) to be \"\(want)\" but it is not on screen")
@@ -1892,7 +1905,7 @@ final class Act {
                 })
                 if came == true { return }
             }
-            while CACurrentMediaTime() < min(stop, seen + 0.25) && lastChange(pid) < seen { Thread.sleep(forTimeInterval: 0.015) }
+            while CACurrentMediaTime() < min(stop, seen + 0.25) && lastChange(pid) < seen { Thread.sleep(forTimeInterval: 0.004) }
         } while CACurrentMediaTime() < stop && !session.isCancelled
         guard !session.isCancelled else { throw CUError("stopped") }
         if !gone, known == nil, inTable(q, within: min(2, timeout * 0.4)) { return }
@@ -1910,19 +1923,20 @@ final class Act {
         let start = CACurrentMediaTime()
         // A new page whose title came before its content.
         let title = { let d = diff(before, snap, afterClick: self.afterClick); return !d.isEmpty && d.split(separator: "\n").allSatisfy { $0.hasPrefix("#") } }
-        while title() && CACurrentMediaTime() - start < 1.2 && CACurrentMediaTime() < deadline { Thread.sleep(forTimeInterval: 0.05); snap = read() }
+        while title() && CACurrentMediaTime() - start < 1.2 && CACurrentMediaTime() < deadline { napUntilChange(pid, since: snap.takenAt, atMost: 0.05, quiet: 0.025); snap = read() }
         // Adverts can keep a page loading for ever: one that was at it before these steps, and is still the same page, is not waited for.
         let page = { (s: Snapshot) in s.entries.first { $0.text.hasPrefix("# window") }?.text }
         let patience = before.busy && page(before) == page(snap) ? 0.3 : 4
-        while snap.busy && CACurrentMediaTime() - start < patience && CACurrentMediaTime() < deadline { Thread.sleep(forTimeInterval: 0.15); snap = read() }
+        while snap.busy && CACurrentMediaTime() - start < patience && CACurrentMediaTime() < deadline { napUntilChange(pid, since: snap.takenAt, atMost: 0.15, atLeast: 0.05, quiet: 0.025); snap = read() }
         // A new file or folder is listed a moment before its name is.
         while snap.entries.contains(where: { $0.role == "Row" && $0.label.isEmpty && $0.text.hasSuffix("*selected") }) && CACurrentMediaTime() - start < 1 { Thread.sleep(forTimeInterval: 0.05); snap = read() }
         // A menu that was just used takes a moment to fade out.
         while snap.entries.contains(where: { $0.text == "# open menu" }) && menuPressed && CACurrentMediaTime() - start < 0.6 { Thread.sleep(forTimeInterval: 0.05); snap = read() }
         // Only input can have a late effect, like a file turning up after a paste.
         // A wait or assertion has already waited for its own condition.
-        while acted && !waitedInVain && diff(before, snap, afterClick: afterClick).isEmpty && CACurrentMediaTime() - start < (commanded ? 1.6 : 0.5) {
-            Thread.sleep(forTimeInterval: 0.05)
+        let giveUp = start + (commanded ? 1.6 : 0.5)
+        while acted && !waitedInVain && diff(before, snap, afterClick: afterClick).isEmpty && CACurrentMediaTime() < giveUp {
+            napUntilChange(pid, since: snap.takenAt, atMost: min(0.05, max(0.001, giveUp - CACurrentMediaTime())), quiet: 0.025)
             if lastChange(pid) > snap.takenAt || CACurrentMediaTime() - start > 0.4 { snap = read() }
         }
         return snap
@@ -1933,9 +1947,21 @@ final class Act {
 func waitQuiet(_ pid: pid_t, atMost limit: Double) {
     guard watch(pid) else { Thread.sleep(forTimeInterval: 0.05); return }
     let start = CACurrentMediaTime()
-    while CACurrentMediaTime() - start < limit {
-        Thread.sleep(forTimeInterval: 0.008)
-        let now = CACurrentMediaTime()
-        if now - start > 0.012 && now - lastChange(pid) > 0.025 { return }
+    while true {
+        // Sleep to the moment that can be the answer, not past it.
+        let due = max(start + 0.016, lastChange(pid) + 0.0255), now = CACurrentMediaTime()
+        if now >= due || now - start >= limit { return }
+        Thread.sleep(forTimeInterval: max(0.0005, min(due, start + limit) - now))
+    }
+}
+
+/// A pause between two reads that ends early once the app reports a change after `since`.
+/// `quiet`: and has then been still for that long, so a change that is half done is not read.
+func napUntilChange(_ pid: pid_t, since: CFTimeInterval, atMost limit: Double, atLeast least: Double = 0, quiet: Double = 0) {
+    let start = CACurrentMediaTime()
+    while true {
+        let now = CACurrentMediaTime(), last = lastChange(pid)
+        if now - start >= limit || now - start >= least && last > since && now - last >= quiet { return }
+        Thread.sleep(forTimeInterval: max(0.0005, min(0.004, start + limit - now)))
     }
 }

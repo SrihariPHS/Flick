@@ -61,12 +61,12 @@ func allowed(_ dir: String, _ label: String, _ app: String, ordinary: Bool = fal
     var ask: [String: Any] = ["label": label, "app": app, "ordinary": ordinary]
     if let lines { ask["lines"] = lines }
     try? json(ask).write(to: URL(fileURLWithPath: request), options: .atomic)
-    for _ in 0..<12_000 {
+    for _ in 0..<60_000 {
         if let said = try? String(contentsOfFile: answer, encoding: .utf8) {
             try? FileManager.default.removeItem(atPath: answer)
             return said == "yes"
         }
-        usleep(50_000)
+        usleep(10_000)
     }
     return false
 }
